@@ -30,7 +30,7 @@ importlib.reload(ind)
 importlib.reload(chart_lwc)
 build_html = chart_lwc.build_html
 
-REV = "r6"   # 수정할 때마다 r2, r3 … 로 올려서 반영 여부 확인
+REV = "r7"   # 수정할 때마다 r2, r3 … 로 올려서 반영 여부 확인
 
 st.set_page_config(page_title=f"P1-차트 ({REV})", page_icon="📈", layout="wide")
 
@@ -38,6 +38,7 @@ UP, DOWN = "#e0323c", "#2f6fd6"          # 국내 관례: 상승 빨강, 하락 
 MA_COLORS = {5: "#00a3a3", 10: "#9c27b0", 20: "#c8a200", 60: "#2e7d32", 112: "#ff5ca8", 120: "#6d4c41",
              224: "#e00000", 240: "#607d8b", 400: "#ff8c00"}
 MA_WIDTH = {112: 2, 224: 2}
+MA_MORE = [3, 7, 15, 30, 33, 40, 45, 50, 75, 90, 100, 150, 200, 300, 480]
 EXTRA_COLORS = ["#8d6e63", "#5c6bc0", "#26a69a", "#ab47bc", "#7cb342", "#f06292", "#455a64", "#ffa726"]               # 112·224선은 굵게, 나머지는 1
 PERIODS = {"1개월": 31, "3개월": 92, "6개월": 183, "1년": 365, "3년": 365 * 3,
            "5년": 365 * 5, "10년": 365 * 10, "전체": None}
@@ -165,8 +166,10 @@ with st.expander("차트 설정 (이동평균 · 보조지표)", expanded=False)
                       help="손가락 확대 차트: 두 손가락으로 벌리거나 좁혀서 확대·축소. 안 보이면 기존 차트로 바꿔 보세요.")
     chart_type = st.radio("차트 종류", ["캔들", "라인"], horizontal=True)
     mas = st.multiselect("이동평균선 (일/주/월 단위는 봉 기준)", list(MA_COLORS), default=[5, 20, 60, 112, 224, 400])
-    custom = st.text_input("이동평균선 직접 추가 (숫자를 쉼표로 구분)", placeholder="예: 33, 75, 300")
-    extra = []
+    # 키보드 없이 누르기만 해서 추가 (홈 화면 아이콘으로 연 앱에서 키보드가 안 뜨는 경우 대비)
+    picked = st.pills("이동평균선 더 추가 (눌러서 켜기/끄기)", MA_MORE, selection_mode="multi", default=[]) or []
+    custom = st.text_input("목록에 없는 숫자 직접 입력 (쉼표로 구분)", placeholder="예: 33, 75, 300")
+    extra = [n for n in picked if n not in mas]
     for tok in custom.replace(" ", "").split(","):
         if tok.isdigit() and 2 <= int(tok) <= 1000:
             if int(tok) not in mas + extra:   # 이미 켜져 있는 선은 그냥 둠
