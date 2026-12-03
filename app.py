@@ -1,0 +1,253 @@
+"""P1 · 미션 1 — 한국 주식 차트 앱
+
+종목명/코드로 국내 주가(일·주·월봉)를 불러와 캔들차트, 거래량, 이동평균,
+볼린저밴드, 일목균형표, RSI, MACD, 스토캐스틱, OBV를 보여준다.
+
+실행:  streamlit run app.py
+"""
+from __future__ import annotations
+
+import html
+from datetime import date, timedelta
+
+import FinanceDataReader as fdr
+import pandas as pd
+import plotly.graph_objects as go
+import streamlit as st
+from plotly.subplots import make_subplots
+
+import indicators as ind
+
+st.set_page_config(page_title="P1 주식 차트", page_icon="📈", layout="wide")
+
+UP, DOWN = "#e0323c", "#2f6fd6"          # 국내 관례: 상승 빨강, 하락 파랑
+MA_COLORS = {5: "#ff8c00", 10: "#9c27b0", 20: "#e91e63", 60: "#2e7d32", 120: "#6d4c41", 240: "#607d8b"}
+PERIODS = {"1개월": 31, "3개월": 92, "6개월": 183, "1년": 365, "3년": 365 * 3,
+           "5년": 365 * 5, "10년": 365 * 10, "전체": None}
+WARMUP_DAYS = 420                         # 240일 이평·일목 계산용 앞쪽 여유분
+
+# 종목 목록을 못 받을 때 쓰는 기본 목록
+FALLBACK = pd.DataFrame([
+    ("005930", "삼성전자", "KOSPI"), ("000660", "SK하이닉스", "KOSPI"), ("373220", "LG에너지솔루션", "KOSPI"),
+    ("207940", "삼성바이오로직스", "KOSPI"), ("005380", "현대차", "KOSPI"), ("000270", "기아", "KOSPI"),
+    ("068270", "셀트리온", "KOSPI"), ("035420", "NAVER", "KOSPI"), ("035720", "카카오", "KOSPI"),
+    ("005490", "POSCO홀딩스", "KOSPI"), ("051910", "LG화학", "KOSPI"), ("006400", "삼성SDI", "KOSPI"),
+    ("105560", "KB금융", "KOSPI"), ("055550", "신한지주", "KOSPI"), ("012450", "한화에어로스페이스", "KOSPI"),
+    ("247540", "에코프로비엠", "KOSDAQ"), ("196170", "알테오젠", "KOSDAQ"),
+], columns=["Code", "Name", "Market"])
+
+
+# ---------------------------------------------------------------- 데이터
+@st.cache_data(ttl=6 * 3600, show_spinner="종목 목록 불러오는 중…")
+def load_listing() -> tuple[pd.DataFrame, bool]:
+    try:
+        df = fdr.StockListing("KRX")
+        df = df[["Code", "Name", "Market"]].dropna()
+        df = df[df["Code"].astype(str).str.fullmatch(r"\d{6}")]
+        return df.sort_values("Name").reset_index(drop=True), True
+    except Exception:
+        return FALLBACK, False
+
+
+def _normalize(df: pd.DataFrame) -> pd.DataFrame:
+    df = df.rename(columns=str.title)
+    df = df[["Open", "High", "Low", "Close", "Volume"]].apply(pd.to_numeric, errors="coerce")
+    df.index = pd.to_datetime(df.index).tz_localize(None)
+    df = df.dropna(subset=["Close"]).sort_index()
+    df = df[df["Close"] > 0]
+    # 거래정지일처럼 시가·고가·저가가 0으로 들어오는 경우 종가로 채움
+    for c in ("Open", "High", "Low"):
+        df[c] = df[c].where(df[c] > 0, df["Close"])
+    return df
+
+
+@st.cache_data(ttl=600, show_spinner="주가 불러오는 중…")
+def load_prices(code: str, market: str, start: str) -> tuple[pd.DataFrame, str, list[str]]:
+    """KRX → 네이버 → 야후 순으로 시도해서 처음 성공한 데이터를 돌려준다."""
+    yahoo = f"YAHOO:{code}.{'KQ' if market.startswith('KOSDAQ') else 'KS'}"
+    errors = []
+    for label, symbol in (("KRX", f"KRX:{code}"), ("네이버", f"NAVER:{code}"), ("야후", yahoo)):
+        try:
+            df = _normalize(fdr.DataReader(symbol, start))
+            if len(df) >= 5:
+                return df, label, errors
+            errors.append(f"{label}: 데이터 없음")
+        except Exception as e:  # 소스별 실패 사유를 모아서 보여준다
+            errors.append(f"{label}: {type(e).__name__} {str(e)[:80]}")
+    return pd.DataFrame(), "", errors
+
+
+# ---------------------------------------------------------------- 화면: 종목 선택
+st.markdown("### 📈 P1 · 한국 주식 차트")
+
+listing, listing_ok = load_listing()
+labels = (listing["Name"] + " (" + listing["Code"] + ") · " + listing["Market"]).tolist()
+default = next((i for i, l in enumerate(labels) if "(005930)" in l), 0)
+pick = st.selectbox("종목 검색 (이름이나 코드를 입력)", range(len(labels)),
+                    index=default, format_func=lambda i: labels[i])
+code, name, market = listing.iloc[pick][["Code", "Name", "Market"]]
+
+manual = st.text_input("목록에 없으면 6자리 종목코드 직접 입력", max_chars=6, placeholder="예: 005930")
+if manual.strip():
+    if manual.strip().isdigit() and len(manual.strip()) == 6:
+        code = manual.strip()
+        hit = listing[listing["Code"] == code]
+        name, market = (hit.iloc[0]["Name"], hit.iloc[0]["Market"]) if len(hit) else (code, "KOSPI")
+    else:
+        st.warning("종목코드는 숫자 6자리예요.")
+if not listing_ok:
+    st.caption("⚠️ 전체 종목 목록을 받지 못해 주요 종목만 보여요. 코드 직접 입력은 됩니다.")
+
+# ---------------------------------------------------------------- 화면: 설정
+c1, c2 = st.columns(2)
+period = c1.selectbox("기간", list(PERIODS), index=3)
+tf = c2.selectbox("봉", ["일봉", "주봉", "월봉"], index=0)
+
+with st.expander("차트 설정 (이동평균 · 보조지표)", expanded=False):
+    chart_type = st.radio("차트 종류", ["캔들", "라인"], horizontal=True)
+    mas = st.multiselect("이동평균선 (일/주/월 단위는 봉 기준)", list(MA_COLORS), default=[5, 20, 60, 120])
+    overlays = st.multiselect("가격 위에 겹치기", ["볼린저밴드", "일목균형표"], default=[])
+    lowers = st.multiselect("아래 패널", ["거래량", "RSI", "MACD", "스토캐스틱", "OBV"], default=["거래량", "RSI"])
+    log_y = st.checkbox("가격 로그 스케일 (장기 차트에 유용)", value=False)
+
+# ---------------------------------------------------------------- 데이터 준비
+days = PERIODS[period]
+view_start = date.today() - timedelta(days=days) if days else date(1990, 1, 1)
+fetch_start = view_start - timedelta(days=WARMUP_DAYS * (5 if tf == "월봉" else 2 if tf == "주봉" else 1)) if days else view_start
+
+raw, source, errs = load_prices(code, market, fetch_start.isoformat())
+if raw.empty:
+    st.error(f"{name}({code}) 주가를 불러오지 못했어요.")
+    with st.expander("자세한 오류"):
+        st.write("\n".join(f"- {e}" for e in errs))
+    st.stop()
+
+df = ind.resample_ohlcv(raw, {"일봉": "D", "주봉": "W", "월봉": "M"}[tf])
+c, h, l, v = df["Close"], df["High"], df["Low"], df["Volume"]
+
+calc = {f"MA{n}": ind.sma(c, n) for n in mas}
+if "볼린저밴드" in overlays:
+    calc["bb"] = ind.bollinger(c)
+if "일목균형표" in overlays:
+    calc["ich"] = ind.ichimoku(h, l, c)
+lower_data = {
+    "RSI": lambda: ind.rsi(c),
+    "MACD": lambda: ind.macd(c),
+    "스토캐스틱": lambda: ind.stochastic(h, l, c),
+    "OBV": lambda: ind.obv(c, v),
+}
+lower_calc = {k: lower_data[k]() for k in lowers if k in lower_data}
+
+mask = df.index >= pd.Timestamp(view_start)
+if mask.sum() < 2:
+    mask[:] = True
+view = df[mask]
+cut = lambda s: s[mask]
+
+# ---------------------------------------------------------------- 요약 숫자
+last, prev = raw["Close"].iloc[-1], raw["Close"].iloc[-2] if len(raw) > 1 else raw["Close"].iloc[-1]
+chg = last - prev
+yr = raw[raw.index >= raw.index[-1] - pd.Timedelta(days=365)]
+st.markdown(f"#### {html.escape(str(name))} <span style='color:gray;font-size:0.8em'>{code} · {html.escape(str(market))}</span>", unsafe_allow_html=True)
+m1, m2, m3 = st.columns(3)
+m1.metric(f"종가 ({raw.index[-1]:%m/%d})", f"{last:,.0f}원", f"{chg:+,.0f} ({chg / prev * 100:+.2f}%)",
+          delta_color="inverse")  # inverse: 상승이 빨강
+m2.metric("52주 최고", f"{yr['High'].max():,.0f}")
+m3.metric("52주 최저", f"{yr['Low'].min():,.0f}")
+st.caption(f"데이터 출처: {source} · 장 마감 후 확정되는 일봉 기준(실시간 아님) · 수정주가")
+
+# ---------------------------------------------------------------- 차트
+panels = [p for p in lowers if p in ("거래량", *lower_data)]
+rows = 1 + len(panels)
+heights = [0.55] + [0.45 / max(1, len(panels))] * len(panels) if panels else [1.0]
+fig = make_subplots(rows=rows, cols=1, shared_xaxes=True, vertical_spacing=0.025, row_heights=heights)
+x = view.index
+
+if chart_type == "캔들":
+    fig.add_trace(go.Candlestick(
+        x=x, open=view["Open"], high=view["High"], low=view["Low"], close=view["Close"], name="가격",
+        increasing=dict(line=dict(color=UP), fillcolor=UP), decreasing=dict(line=dict(color=DOWN), fillcolor=DOWN),
+    ), row=1, col=1)
+else:
+    fig.add_trace(go.Scatter(x=x, y=view["Close"], name="종가", line=dict(color="#222", width=1.6)), row=1, col=1)
+
+for n in mas:
+    fig.add_trace(go.Scatter(x=x, y=cut(calc[f"MA{n}"]), name=f"{n}이평",
+                             line=dict(color=MA_COLORS[n], width=1.2)), row=1, col=1)
+if "bb" in calc:
+    bb = calc["bb"][mask]
+    fig.add_trace(go.Scatter(x=x, y=bb["upper"], name="BB 상단", line=dict(color="#8e8e8e", width=1, dash="dot")), row=1, col=1)
+    fig.add_trace(go.Scatter(x=x, y=bb["lower"], name="BB 하단", line=dict(color="#8e8e8e", width=1, dash="dot"),
+                             fill="tonexty", fillcolor="rgba(142,142,142,0.08)"), row=1, col=1)
+if "ich" in calc:
+    ic = calc["ich"][mask]
+    fig.add_trace(go.Scatter(x=x, y=ic["tenkan"], name="전환선", line=dict(color="#d81b60", width=1)), row=1, col=1)
+    fig.add_trace(go.Scatter(x=x, y=ic["kijun"], name="기준선", line=dict(color="#1e88e5", width=1)), row=1, col=1)
+    fig.add_trace(go.Scatter(x=x, y=ic["span_a"], name="선행스팬1", line=dict(color="rgba(224,50,60,0.5)", width=1)), row=1, col=1)
+    fig.add_trace(go.Scatter(x=x, y=ic["span_b"], name="선행스팬2", line=dict(color="rgba(47,111,214,0.5)", width=1),
+                             fill="tonexty", fillcolor="rgba(120,120,120,0.10)"), row=1, col=1)
+
+for r, p in enumerate(panels, start=2):
+    if p == "거래량":
+        colors = [UP if cl >= op else DOWN for op, cl in zip(view["Open"], view["Close"])]
+        fig.add_trace(go.Bar(x=x, y=view["Volume"], name="거래량", marker_color=colors, opacity=0.7), row=r, col=1)
+        vma = cut(ind.sma(v, 20))
+        fig.add_trace(go.Scatter(x=x, y=vma, name="거래량 20평", line=dict(color="#555", width=1)), row=r, col=1)
+    elif p == "RSI":
+        fig.add_trace(go.Scatter(x=x, y=cut(lower_calc["RSI"]), name="RSI(14)", line=dict(color="#7b1fa2", width=1.2)), row=r, col=1)
+        for lv in (30, 70):
+            fig.add_hline(y=lv, line=dict(color="#aaa", width=1, dash="dot"), row=r, col=1)
+        fig.update_yaxes(range=[0, 100], row=r, col=1)
+    elif p == "MACD":
+        mc = lower_calc["MACD"][mask]
+        fig.add_trace(go.Bar(x=x, y=mc["hist"], name="MACD 히스토그램",
+                             marker_color=[UP if val >= 0 else DOWN for val in mc["hist"].fillna(0)], opacity=0.6), row=r, col=1)
+        fig.add_trace(go.Scatter(x=x, y=mc["macd"], name="MACD(12,26)", line=dict(color="#1565c0", width=1.2)), row=r, col=1)
+        fig.add_trace(go.Scatter(x=x, y=mc["signal"], name="시그널(9)", line=dict(color="#ef6c00", width=1.2)), row=r, col=1)
+    elif p == "스토캐스틱":
+        stc = lower_calc["스토캐스틱"][mask]
+        fig.add_trace(go.Scatter(x=x, y=stc["k"], name="%K(14,3)", line=dict(color="#c62828", width=1.2)), row=r, col=1)
+        fig.add_trace(go.Scatter(x=x, y=stc["d"], name="%D(3)", line=dict(color="#1565c0", width=1.2)), row=r, col=1)
+        for lv in (20, 80):
+            fig.add_hline(y=lv, line=dict(color="#aaa", width=1, dash="dot"), row=r, col=1)
+        fig.update_yaxes(range=[0, 100], row=r, col=1)
+    elif p == "OBV":
+        fig.add_trace(go.Scatter(x=x, y=cut(lower_calc["OBV"]), name="OBV", line=dict(color="#00897b", width=1.2)), row=r, col=1)
+    fig.update_yaxes(title_text=p, title_font_size=11, row=r, col=1)
+
+# 주말·휴장일 빈칸 없애기: 데이터에 없는 날짜를 축에서 건너뜀
+if tf == "일봉" and len(x) > 1:
+    weekdays = pd.bdate_range(x.min(), x.max())
+    holidays = weekdays.difference(x).strftime("%Y-%m-%d").tolist()
+    fig.update_xaxes(rangebreaks=[dict(bounds=["sat", "mon"]), dict(values=holidays)])
+
+fig.update_layout(
+    height=430 + 150 * len(panels),
+    margin=dict(l=8, r=8, t=8, b=8),
+    xaxis_rangeslider_visible=False,
+    hovermode="x unified",
+    dragmode="pan",
+    legend=dict(orientation="h", yanchor="bottom", y=1.0, x=0, font=dict(size=10)),
+    template="plotly_white",
+)
+fig.update_yaxes(type="log" if log_y else "linear", tickformat=",", row=1, col=1)
+fig.update_yaxes(side="right")
+
+cfg = {"scrollZoom": True, "displaylogo": False,
+       "modeBarButtonsToRemove": ["lasso2d", "select2d", "autoScale2d"]}
+try:
+    st.plotly_chart(fig, width="stretch", config=cfg)
+except TypeError:  # 예전 Streamlit
+    st.plotly_chart(fig, use_container_width=True, config=cfg)
+st.caption("두 손가락으로 확대·이동, 더블탭하면 원래 크기로 돌아와요.")
+
+# ---------------------------------------------------------------- 데이터 표 · 내려받기
+with st.expander("데이터 표 / CSV 내려받기"):
+    table = view[["Open", "High", "Low", "Close", "Volume"]].copy()
+    table.columns = ["시가", "고가", "저가", "종가", "거래량"]
+    table["등락률(%)"] = (view["Close"].pct_change() * 100).round(2)
+    st.dataframe(table.iloc[::-1], height=320)
+    st.download_button("CSV 내려받기", table.to_csv(encoding="utf-8-sig").encode("utf-8-sig"),
+                       file_name=f"{code}_{tf}_{view.index[0]:%Y%m%d}_{view.index[-1]:%Y%m%d}.csv", mime="text/csv")
+
+st.caption("교육용 도구입니다. 투자 판단의 근거로 쓰기 전에 증권사 시세와 대조해 보세요.")
