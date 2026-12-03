@@ -22,7 +22,7 @@ def _line(s: pd.Series) -> list[dict]:
             if v is not None and not (isinstance(v, float) and math.isnan(v)) and pd.notna(v)]
 
 
-def build_html(df: pd.DataFrame, view_start, *, chart_type: str, mas: dict, ma_colors: dict,
+def build_html(df: pd.DataFrame, view_start, *, chart_type: str, mas: dict, ma_colors: dict, ma_width: dict | None = None,
                bb: pd.DataFrame | None, ich: pd.DataFrame | None, panels: list[str], lower: dict,
                vol_ma: pd.Series, log_y: bool, up: str, down: str, height: int) -> str:
     """차트 HTML 한 덩어리를 만든다. df·지표는 앞쪽 여유 구간까지 포함한 전체 데이터."""
@@ -31,8 +31,9 @@ def build_html(df: pd.DataFrame, view_start, *, chart_type: str, mas: dict, ma_c
     vols = [{"time": _t(i), "value": float(r.Volume), "color": up if r.Close >= r.Open else down}
             for i, r in df.iterrows()]
 
-    overlays = [{"name": f"{n}이평", "color": ma_colors[n], "data": _line(s), "style": 0}
-                for n, s in mas.items()]
+    ma_width = ma_width or {}
+    overlays = [{"name": f"{n}이평", "color": ma_colors[n], "data": _line(s), "style": 0,
+                 "width": ma_width.get(n, 1)} for n, s in mas.items()]
     if bb is not None:
         overlays += [{"name": "BB상단", "color": "#8e8e8e", "data": _line(bb["upper"]), "style": 1},
                      {"name": "BB중심", "color": "#b0b0b0", "data": _line(bb["mid"]), "style": 2},
@@ -118,7 +119,7 @@ html,body{{margin:0;padding:0;background:#fff;font-family:-apple-system,"Apple S
   main.setData(P.candle ? P.ohlc : P.ohlc.map(b => ({{ time: b.time, value: b.close }})));
   if (P.logY) main.priceScale().applyOptions({{ mode: C.PriceScaleMode.Logarithmic }});
   const ov = P.overlays.map(o => {{
-    const s = chart.addSeries(C.LineSeries, lineOpt(o.color, {{ lineStyle: o.style, priceFormat: intFmt }}), 0);
+    const s = chart.addSeries(C.LineSeries, lineOpt(o.color, {{ lineStyle: o.style, lineWidth: o.width || 1, priceFormat: intFmt }}), 0);
     s.setData(o.data); return {{ s, o }};
   }});
 
