@@ -20,7 +20,9 @@ from plotly.subplots import make_subplots
 import indicators as ind
 from chart_lwc import build_html
 
-st.set_page_config(page_title="P1 주식 차트", page_icon="📈", layout="wide")
+REV = "r1"   # 수정할 때마다 r2, r3 … 로 올려서 반영 여부 확인
+
+st.set_page_config(page_title=f"P1-차트 ({REV})", page_icon="📈", layout="wide")
 
 UP, DOWN = "#e0323c", "#2f6fd6"          # 국내 관례: 상승 빨강, 하락 파랑
 MA_COLORS = {5: "#ff8c00", 10: "#9c27b0", 20: "#e91e63", 60: "#2e7d32", 120: "#6d4c41", 240: "#607d8b"}
@@ -80,7 +82,7 @@ def load_prices(code: str, market: str, start: str) -> tuple[pd.DataFrame, str, 
 
 
 # ---------------------------------------------------------------- 화면: 종목 선택
-st.markdown("### 📈 P1 · 한국 주식 차트")
+st.markdown(f"### P1-차트 <span style='color:gray;font-size:0.6em'>({REV})</span>", unsafe_allow_html=True)
 
 listing, listing_ok = load_listing()
 labels = (listing["Name"] + " (" + listing["Code"] + ") · " + listing["Market"]).tolist()
@@ -101,9 +103,7 @@ if not listing_ok:
     st.caption("⚠️ 전체 종목 목록을 받지 못해 주요 종목만 보여요. 코드 직접 입력은 됩니다.")
 
 # ---------------------------------------------------------------- 화면: 설정
-c1, c2 = st.columns(2)
-period = c1.selectbox("기간", list(PERIODS), index=3)
-tf = c2.selectbox("봉", ["일봉", "주봉", "월봉"], index=0)
+period = st.selectbox("기간", list(PERIODS), index=3)
 
 with st.expander("차트 설정 (이동평균 · 보조지표)", expanded=False):
     engine = st.radio("차트 방식", ["손가락 확대 차트 (추천)", "기존 차트"], horizontal=True,
@@ -117,7 +117,8 @@ with st.expander("차트 설정 (이동평균 · 보조지표)", expanded=False)
 # ---------------------------------------------------------------- 데이터 준비
 days = PERIODS[period]
 view_start = date.today() - timedelta(days=days) if days else date(1990, 1, 1)
-fetch_start = view_start - timedelta(days=WARMUP_DAYS * (5 if tf == "월봉" else 2 if tf == "주봉" else 1)) if days else view_start
+# 봉 버튼이 차트 바로 위(데이터를 받은 뒤)에 있어서, 주·월봉 지표 계산에 충분하도록 넉넉히 받아 둔다
+fetch_start = view_start - timedelta(days=WARMUP_DAYS * 5) if days else view_start
 
 raw, source, errs = load_prices(code, market, fetch_start.isoformat())
 if raw.empty:
@@ -126,7 +127,37 @@ if raw.empty:
         st.write("\n".join(f"- {e}" for e in errs))
     st.stop()
 
-df = ind.resample_ohlcv(raw, {"일봉": "D", "주봉": "W", "월봉": "M"}[tf])
+# ---------------------------------------------------------------- 요약 숫자 (작은 글씨)
+last = raw["Close"].iloc[-1]
+prev = raw["Close"].iloc[-2] if len(raw) > 1 else last
+chg = last - prev
+col = UP if chg > 0 else DOWN if chg < 0 else "#555"
+arrow = "▲" if chg > 0 else "▼" if chg < 0 else ""
+yr = raw[raw.index >= raw.index[-1] - pd.Timedelta(days=365)]
+st.markdown(
+    f"""<div style="line-height:1.5;margin:4px 0 2px">
+<span style="font-size:15px;font-weight:600">{html.escape(str(name))}</span>
+<span style="font-size:12px;color:gray"> {code} · {html.escape(str(market))}</span><br>
+<span style="font-size:17px;font-weight:600;color:{col}">{last:,.0f}원</span>
+<span style="font-size:13px;color:{col}"> {arrow}{abs(chg):,.0f} ({chg / prev * 100:+.2f}%)</span>
+<span style="font-size:12px;color:gray"> · {raw.index[-1]:%m/%d} 종가</span><br>
+<span style="font-size:12px;color:#444">52주 최고 <b style="color:{UP}">{yr['High'].max():,.0f}</b>
+ · 최저 <b style="color:{DOWN}">{yr['Low'].min():,.0f}</b></span></div>""",
+    unsafe_allow_html=True)
+st.caption(f"데이터 출처: {source} · 장 마감 후 확정되는 일봉 기준(실시간 아님) · 수정주가")
+
+# ---------------------------------------------------------------- 봉 버튼 (차트 바로 위, 한 줄)
+TF = {"일": ("일봉", "D"), "주": ("주봉", "W"), "월": ("월봉", "M"), "년": ("년봉", "Y")}
+pick_tf = st.segmented_control("봉", list(TF), default="일", selection_mode="single",
+                               key="tf", label_visibility="collapsed")
+tf, rule = TF[pick_tf or "일"]
+if rule == "Y" and days is not None:
+    view_start = date(1990, 1, 1)   # 년봉은 짧은 기간에선 봉이 1~2개라 전체 기간으로 보여줌
+    st.caption("년봉은 전체 기간으로 보여줘요.")
+    if raw.index[0] > pd.Timestamp("1991-01-01"):
+        raw, source, errs = load_prices(code, market, "1990-01-01")
+
+df = ind.resample_ohlcv(raw, rule)
 c, h, l, v = df["Close"], df["High"], df["Low"], df["Volume"]
 
 calc = {f"MA{n}": ind.sma(c, n) for n in mas}
@@ -147,18 +178,6 @@ if mask.sum() < 2:
     mask[:] = True
 view = df[mask]
 cut = lambda s: s[mask]
-
-# ---------------------------------------------------------------- 요약 숫자
-last, prev = raw["Close"].iloc[-1], raw["Close"].iloc[-2] if len(raw) > 1 else raw["Close"].iloc[-1]
-chg = last - prev
-yr = raw[raw.index >= raw.index[-1] - pd.Timedelta(days=365)]
-st.markdown(f"#### {html.escape(str(name))} <span style='color:gray;font-size:0.8em'>{code} · {html.escape(str(market))}</span>", unsafe_allow_html=True)
-m1, m2, m3 = st.columns(3)
-m1.metric(f"종가 ({raw.index[-1]:%m/%d})", f"{last:,.0f}원", f"{chg:+,.0f} ({chg / prev * 100:+.2f}%)",
-          delta_color="inverse")  # inverse: 상승이 빨강
-m2.metric("52주 최고", f"{yr['High'].max():,.0f}")
-m3.metric("52주 최저", f"{yr['Low'].min():,.0f}")
-st.caption(f"데이터 출처: {source} · 장 마감 후 확정되는 일봉 기준(실시간 아님) · 수정주가")
 
 # ---------------------------------------------------------------- 차트
 panels = [p for p in lowers if p in ("거래량", *lower_data)]

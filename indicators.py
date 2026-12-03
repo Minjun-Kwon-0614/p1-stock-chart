@@ -79,15 +79,15 @@ def ichimoku(high: pd.Series, low: pd.Series, close: pd.Series) -> pd.DataFrame:
 
 
 def resample_ohlcv(df: pd.DataFrame, rule: str) -> pd.DataFrame:
-    """일봉을 주봉('W')·월봉('M')으로 바꾼다. 각 봉의 날짜는 그 기간의 마지막 거래일."""
+    """일봉을 주봉('W')·월봉('M')·년봉('Y')으로 바꾼다. 각 봉의 날짜는 그 기간의 마지막 거래일."""
     if rule == "D":
         return df
-    freq = "W-FRI" if rule == "W" else "ME"
+    freq, old = {"W": ("W-FRI", "W-FRI"), "M": ("ME", "M"), "Y": ("YE", "A")}[rule]
     agg = {"Open": "first", "High": "max", "Low": "min", "Close": "last", "Volume": "sum"}
     g = df.assign(_d=df.index)
     try:
         r = g.resample(freq)
-    except ValueError:  # 오래된 pandas는 'ME' 대신 'M'
-        r = g.resample("M")
+    except ValueError:  # 오래된 pandas는 'ME'/'YE' 대신 'M'/'A'
+        r = g.resample(old)
     out = r.agg({**agg, "_d": "last"}).dropna(subset=["Close"])
     return out.set_index("_d").rename_axis("Date")
