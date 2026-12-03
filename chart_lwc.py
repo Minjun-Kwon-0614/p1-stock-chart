@@ -1,7 +1,9 @@
 """TradingView Lightweight Charts(v5)로 그리는 주식 차트.
 
-Plotly는 휴대폰 두 손가락 확대(핀치 줌)를 지원하지 않아서, 핀치·드래그·관성 스크롤을
-기본 지원하는 Lightweight Charts를 Streamlit 컴포넌트(HTML)로 넣는다.
+- 가격 차트와 보조지표 차트를 두 개로 나눠, 가격 차트 바로 아래에도 날짜축이 보이게 한다.
+  두 차트는 확대·이동·십자선이 서로 따라 움직인다.
+- 두 손가락 확대(핀치), +/- 버튼, '처음으로' 버튼.
+- 데이터는 날짜 배열 하나 + 값 배열로 보내서(용량 절약) 브라우저에서 다시 조립한다.
 """
 from __future__ import annotations
 
@@ -13,160 +15,208 @@ import pandas as pd
 LWC_URL = "https://unpkg.com/lightweight-charts@5.3.0/dist/lightweight-charts.standalone.production.js"
 
 
-def _t(ts) -> str:
-    return pd.Timestamp(ts).strftime("%Y-%m-%d")
+def _vals(s: pd.Series, index: pd.Index, dec: int = 2) -> list:
+    """index 순서에 맞춘 값 목록. 값이 없으면 None(차트에서 빈칸)."""
+    out = []
+    for v in s.reindex(index).tolist():
+        if v is None or (isinstance(v, float) and math.isnan(v)) or pd.isna(v):
+            out.append(None)
+        else:
+            r = round(float(v), dec)
+            out.append(int(r) if r.is_integer() else r)
+    return out
 
 
-def _line(s: pd.Series) -> list[dict]:
-    return [{"time": _t(i), "value": round(float(v), 4)} for i, v in s.items()
-            if v is not None and not (isinstance(v, float) and math.isnan(v)) and pd.notna(v)]
-
-
-def build_html(df: pd.DataFrame, view_start, *, chart_type: str, mas: dict, ma_colors: dict, ma_width: dict | None = None,
-               bb: pd.DataFrame | None, ich: pd.DataFrame | None, panels: list[str], lower: dict,
-               vol_ma: pd.Series, log_y: bool, up: str, down: str, height: int) -> str:
-    """차트 HTML 한 덩어리를 만든다. df·지표는 앞쪽 여유 구간까지 포함한 전체 데이터."""
-    ohlc = [{"time": _t(i), "open": float(r.Open), "high": float(r.High), "low": float(r.Low),
-             "close": float(r.Close)} for i, r in df.iterrows()]
-    vols = [{"time": _t(i), "value": float(r.Volume), "color": up if r.Close >= r.Open else down}
-            for i, r in df.iterrows()]
-
+def build_html(df: pd.DataFrame, view_start, *, chart_type: str, mas: dict, ma_colors: dict,
+               ma_width: dict | None = None, bb: pd.DataFrame | None, ich: pd.DataFrame | None,
+               panels: list[str], lower: dict, vol_ma: pd.Series, log_y: bool, up: str, down: str,
+               main_h: int = 420, pane_h: int = 140) -> tuple[str, int]:
+    """차트 HTML과 전체 높이(px)를 돌려준다. df·지표는 전체 기간 데이터."""
+    ix = df.index
     ma_width = ma_width or {}
-    overlays = [{"name": f"{n}이평", "color": ma_colors[n], "data": _line(s), "style": 0,
-                 "width": ma_width.get(n, 1)} for n, s in mas.items()]
+    pd_ = 0 if df["Close"].median() >= 1000 else 2      # 가격이 큰 종목은 소수점 없이 보내 용량 절약
+    overlays = [{"name": f"{n}이평", "color": ma_colors[n], "width": ma_width.get(n, 1), "style": 0,
+                 "vals": _vals(s, ix, pd_)} for n, s in mas.items()]
     if bb is not None:
-        overlays += [{"name": "BB상단", "color": "#8e8e8e", "data": _line(bb["upper"]), "style": 1},
-                     {"name": "BB중심", "color": "#b0b0b0", "data": _line(bb["mid"]), "style": 2},
-                     {"name": "BB하단", "color": "#8e8e8e", "data": _line(bb["lower"]), "style": 1}]
+        overlays += [{"name": "BB상단", "color": "#8e8e8e", "width": 1, "style": 1, "vals": _vals(bb["upper"], ix, pd_)},
+                     {"name": "BB중심", "color": "#b0b0b0", "width": 1, "style": 2, "vals": _vals(bb["mid"], ix, pd_)},
+                     {"name": "BB하단", "color": "#8e8e8e", "width": 1, "style": 1, "vals": _vals(bb["lower"], ix, pd_)}]
     if ich is not None:
-        overlays += [{"name": "전환선", "color": "#d81b60", "data": _line(ich["tenkan"]), "style": 0},
-                     {"name": "기준선", "color": "#1e88e5", "data": _line(ich["kijun"]), "style": 0},
-                     {"name": "선행1", "color": "rgba(224,50,60,0.55)", "data": _line(ich["span_a"]), "style": 0},
-                     {"name": "선행2", "color": "rgba(47,111,214,0.55)", "data": _line(ich["span_b"]), "style": 0}]
+        overlays += [{"name": "전환선", "color": "#d81b60", "width": 1, "style": 0, "vals": _vals(ich["tenkan"], ix, pd_)},
+                     {"name": "기준선", "color": "#1e88e5", "width": 1, "style": 0, "vals": _vals(ich["kijun"], ix, pd_)},
+                     {"name": "선행1", "color": "rgba(224,50,60,0.55)", "width": 1, "style": 0, "vals": _vals(ich["span_a"], ix, pd_)},
+                     {"name": "선행2", "color": "rgba(47,111,214,0.55)", "width": 1, "style": 0, "vals": _vals(ich["span_b"], ix, pd_)}]
 
-    pane_specs = []
+    panes = []
     for p in panels:
         if p == "거래량":
-            pane_specs.append({"title": "거래량", "hist": vols, "lines": [
-                {"name": "20평균", "color": "#555", "data": _line(vol_ma)}], "levels": [], "precision": 0})
+            panes.append({"hist": {"vals": _vals(df["Volume"], ix, 0), "color": "candle"},
+                          "lines": [{"color": "#555", "vals": _vals(vol_ma, ix, 0)}], "levels": [], "precision": 0})
         elif p == "RSI":
-            pane_specs.append({"title": "RSI(14)", "lines": [
-                {"name": "RSI", "color": "#7b1fa2", "data": _line(lower["RSI"])}], "levels": [30, 70], "precision": 1})
+            panes.append({"lines": [{"color": "#7b1fa2", "vals": _vals(lower["RSI"], ix, 1)}],
+                          "levels": [30, 70], "precision": 1})
         elif p == "MACD":
             m = lower["MACD"]
-            hist = [{"time": d["time"], "value": d["value"], "color": up if d["value"] >= 0 else down}
-                    for d in _line(m["hist"])]
-            pane_specs.append({"title": "MACD(12,26,9)", "hist": hist, "lines": [
-                {"name": "MACD", "color": "#1565c0", "data": _line(m["macd"])},
-                {"name": "시그널", "color": "#ef6c00", "data": _line(m["signal"])}], "levels": [0], "precision": 2})
+            panes.append({"hist": {"vals": _vals(m["hist"], ix, 0 if pd_ == 0 else 2), "color": "sign"},
+                          "lines": [{"color": "#1565c0", "vals": _vals(m["macd"], ix, 0 if pd_ == 0 else 2)},
+                                    {"color": "#ef6c00", "vals": _vals(m["signal"], ix, 0 if pd_ == 0 else 2)}],
+                          "levels": [0], "precision": 2})
         elif p == "스토캐스틱":
             s = lower["스토캐스틱"]
-            pane_specs.append({"title": "스토캐스틱(14,3,3)", "lines": [
-                {"name": "%K", "color": "#c62828", "data": _line(s["k"])},
-                {"name": "%D", "color": "#1565c0", "data": _line(s["d"])}], "levels": [20, 80], "precision": 1})
+            panes.append({"lines": [{"color": "#c62828", "vals": _vals(s["k"], ix, 1)},
+                                    {"color": "#1565c0", "vals": _vals(s["d"], ix, 1)}],
+                          "levels": [20, 80], "precision": 1})
         elif p == "OBV":
-            pane_specs.append({"title": "OBV", "lines": [
-                {"name": "OBV", "color": "#00897b", "data": _line(lower["OBV"])}], "levels": [], "precision": 0})
+            panes.append({"lines": [{"color": "#00897b", "vals": _vals(lower["OBV"], ix, 0)}],
+                          "levels": [], "precision": 0})
 
     payload = {
-        "ohlc": ohlc, "candle": chart_type == "캔들", "overlays": overlays, "panes": pane_specs,
-        "logY": log_y, "up": up, "down": down, "from": _t(view_start), "to": ohlc[-1]["time"],
+        "t": [d.strftime("%Y-%m-%d") for d in ix],
+        "o": _vals(df["Open"], ix, pd_), "h": _vals(df["High"], ix, pd_), "l": _vals(df["Low"], ix, pd_),
+        "c": _vals(df["Close"], ix, pd_),
+        "candle": chart_type == "캔들", "overlays": overlays, "panes": panes, "logY": log_y,
+        "up": up, "down": down, "from": pd.Timestamp(view_start).strftime("%Y-%m-%d"),
     }
-    data = json.dumps(payload, ensure_ascii=False).replace("</", "<\\/")
+    data = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).replace("</", "<\\/")
+    lower_h = (pane_h * len(panes) + 28) if panes else 0
+    total = main_h + lower_h
 
-    return f"""<!DOCTYPE html><html><head><meta charset="utf-8">
+    html = f"""<!DOCTYPE html><html><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <style>
 html,body{{margin:0;padding:0;background:#fff;font-family:-apple-system,"Apple SD Gothic Neo","Noto Sans KR",sans-serif}}
-#wrap{{position:relative;width:100%;height:{height}px}}
-#c{{position:absolute;inset:0}}
+.box{{position:relative;width:100%}}
+#c1{{height:{main_h}px}} #c2{{height:{lower_h}px;border-top:1px solid #e3e3e3}}
 #legend{{position:absolute;left:6px;top:4px;z-index:5;font-size:11px;line-height:1.45;color:#333;pointer-events:none;
-  background:rgba(255,255,255,.85);padding:2px 5px;border-radius:4px;max-width:calc(100% - 150px)}}
+  background:rgba(255,255,255,.85);padding:2px 5px;border-radius:4px;max-width:calc(100% - 190px)}}
 #legend b{{font-weight:600}} .u{{color:{up}}} .d{{color:{down}}}
+#tools{{position:absolute;right:76px;top:4px;z-index:6;display:flex;gap:4px}}
+#tools button{{min-width:34px;height:32px;font-size:17px;line-height:1;border:1px solid #ccc;border-radius:7px;
+  background:#fff;color:#333;padding:0 8px}}
+#tools button.txt{{font-size:12px}}
 #err{{display:none;padding:16px;color:#c00;font-size:14px}}
-#reset{{position:absolute;right:58px;top:4px;z-index:6;font-size:12px;padding:4px 8px;border:1px solid #ccc;
-  border-radius:6px;background:#fff;color:#333}}
 </style></head><body>
-<div id="wrap"><div id="c"></div><div id="legend"></div><button id="reset" type="button">기간 처음으로</button></div>
+<div class="box"><div id="c1"></div><div id="legend"></div>
+  <div id="tools"><button id="zout" type="button" aria-label="축소">−</button><button id="zin" type="button" aria-label="확대">+</button><button id="reset" class="txt" type="button">처음으로</button></div></div>
+<div class="box"><div id="c2"></div></div>
 <div id="err">차트 라이브러리를 불러오지 못했어요. 설정에서 '기존 차트'로 바꿔 보세요.</div>
 <script src="{LWC_URL}"></script>
 <script>
 (function(){{
   if (!window.LightweightCharts) {{ document.getElementById('err').style.display='block'; return; }}
-  const C = window.LightweightCharts, P = {data};
-  const el = document.getElementById('c'), lg = document.getElementById('legend');
-  const chart = C.createChart(el, {{
+  const C = window.LightweightCharts, P = {data}, T = P.t, N = T.length;
+  const lg = document.getElementById('legend');
+  const base = () => ({{
     autoSize: true,
     layout: {{ background: {{ type: 'solid', color: '#ffffff' }}, textColor: '#333', fontSize: 11,
               panes: {{ separatorColor: '#e3e3e3', enableResize: true }} }},
     grid: {{ vertLines: {{ color: '#f3f3f3' }}, horzLines: {{ color: '#f3f3f3' }} }},
-    rightPriceScale: {{ borderVisible: false }},
-    timeScale: {{ borderVisible: false, rightOffset: 3, minBarSpacing: 0.5 }},
+    rightPriceScale: {{ borderVisible: false, minimumWidth: 72 }},   // 두 차트의 세로축 폭을 맞춰 날짜 위치 정렬
+    timeScale: {{ borderVisible: false, rightOffset: 3, minBarSpacing: 0.2 }},
     crosshair: {{ mode: C.CrosshairMode.Normal }},
     localization: {{ locale: 'ko-KR', dateFormat: 'yyyy-MM-dd' }},
     handleScroll: {{ vertTouchDrag: false }},   // 세로로 쓸면 페이지가 스크롤되게
     handleScale: {{ pinch: true, mouseWheel: true }},
   }});
+  // 값이 없는 날도 {{time}}으로 넣어서 모든 시리즈가 같은 날짜 칸을 갖게 한다 (두 차트 정렬용)
+  const series = vals => vals.map((v, i) => v == null ? {{ time: T[i] }} : {{ time: T[i], value: v }});
   const intFmt = {{ type: 'price', precision: 0, minMove: 1 }};
   const lineOpt = (color, extra) => Object.assign({{ color, lineWidth: 1, priceLineVisible: false,
       lastValueVisible: false, crosshairMarkerVisible: false }}, extra || {{}});
 
-  // 가격 패널
+  // ── 가격 차트 (바로 아래에 날짜축)
+  const ch1 = C.createChart(document.getElementById('c1'), base());
   const main = P.candle
-    ? chart.addSeries(C.CandlestickSeries, {{ upColor: P.up, downColor: P.down, borderUpColor: P.up,
-        borderDownColor: P.down, wickUpColor: P.up, wickDownColor: P.down, priceFormat: intFmt }}, 0)
-    : chart.addSeries(C.LineSeries, {{ color: '#222', lineWidth: 2, priceFormat: intFmt }}, 0);
-  main.setData(P.candle ? P.ohlc : P.ohlc.map(b => ({{ time: b.time, value: b.close }})));
+    ? ch1.addSeries(C.CandlestickSeries, {{ upColor: P.up, downColor: P.down, borderUpColor: P.up,
+        borderDownColor: P.down, wickUpColor: P.up, wickDownColor: P.down, priceFormat: intFmt }})
+    : ch1.addSeries(C.LineSeries, {{ color: '#222', lineWidth: 2, priceFormat: intFmt }});
+  main.setData(P.candle
+    ? T.map((t, i) => ({{ time: t, open: P.o[i], high: P.h[i], low: P.l[i], close: P.c[i] }}))
+    : series(P.c));
   if (P.logY) main.priceScale().applyOptions({{ mode: C.PriceScaleMode.Logarithmic }});
-  const ov = P.overlays.map(o => {{
-    const s = chart.addSeries(C.LineSeries, lineOpt(o.color, {{ lineStyle: o.style, lineWidth: o.width || 1, priceFormat: intFmt }}), 0);
-    s.setData(o.data); return {{ s, o }};
-  }});
+  P.overlays.forEach(o => ch1.addSeries(C.LineSeries,
+      lineOpt(o.color, {{ lineStyle: o.style, lineWidth: o.width || 1, priceFormat: intFmt }})).setData(series(o.vals)));
 
-  // 아래 패널들
-  P.panes.forEach((p, k) => {{
-    const idx = k + 1, fmt = {{ type: 'price', precision: p.precision, minMove: Math.pow(10, -p.precision) }};
-    let first = null;
-    if (p.hist) {{
-      first = chart.addSeries(C.HistogramSeries, {{ priceFormat: fmt, priceLineVisible: false, lastValueVisible: false }}, idx);
-      first.setData(p.hist);
-    }}
-    p.lines.forEach(l => {{
-      const s = chart.addSeries(C.LineSeries, lineOpt(l.color, {{ priceFormat: fmt, lastValueVisible: true }}), idx);
-      s.setData(l.data); if (!first) first = s;
+  // ── 보조지표 차트 (패널마다 한 칸)
+  let ch2 = null, anchor = null, anchorVals = null;
+  if (P.panes.length) {{
+    ch2 = C.createChart(document.getElementById('c2'), base());
+    P.panes.forEach((p, k) => {{
+      const fmt = {{ type: 'price', precision: p.precision, minMove: Math.pow(10, -p.precision) }};
+      let first = null, firstVals = null;
+      if (p.hist) {{
+        const hs = ch2.addSeries(C.HistogramSeries, {{ priceFormat: fmt, priceLineVisible: false, lastValueVisible: false }}, k);
+        hs.setData(p.hist.vals.map((v, i) => v == null ? {{ time: T[i] }} : {{ time: T[i], value: v,
+          color: p.hist.color === 'sign' ? (v >= 0 ? P.up : P.down) : (P.c[i] >= P.o[i] ? P.up : P.down) }}));
+        first = hs; firstVals = p.hist.vals;
+      }}
+      p.lines.forEach(l => {{
+        const s = ch2.addSeries(C.LineSeries, lineOpt(l.color, {{ priceFormat: fmt, lastValueVisible: true }}), k);
+        s.setData(series(l.vals)); if (!first) {{ first = s; firstVals = l.vals; }}
+      }});
+      if (first) p.levels.forEach(v => first.createPriceLine({{ price: v, color: '#aaa', lineWidth: 1,
+          lineStyle: C.LineStyle.Dashed, axisLabelVisible: false }}));
+      if (k === 0) {{ anchor = first; anchorVals = firstVals; }}
     }});
-    if (first) p.levels.forEach(v => first.createPriceLine({{ price: v, color: '#aaa', lineWidth: 1,
-        lineStyle: C.LineStyle.Dashed, axisLabelVisible: false }}));
-  }});
-  const panes = chart.panes();
-  panes.forEach((pn, i) => pn.setStretchFactor(i === 0 ? 3 : 1));
+  }}
 
-  // 처음 보여줄 기간
+  // ── 두 차트 확대·이동 맞추기
+  let busy = false;
+  const link = (a, b) => a.timeScale().subscribeVisibleLogicalRangeChange(r => {{
+    if (busy || !r) return; busy = true; b.timeScale().setVisibleLogicalRange(r); busy = false;
+  }});
+  if (ch2) {{ link(ch1, ch2); link(ch2, ch1); }}
+
+  // ── 처음 기간, +/- 버튼
+  const syncNow = () => {{ if (ch2) {{ const r = ch1.timeScale().getVisibleLogicalRange(); if (r) ch2.timeScale().setVisibleLogicalRange(r); }} }};
   const showRange = () => {{
-    try {{ chart.timeScale().setVisibleRange({{ from: P.from, to: P.to }}); }}
-    catch (e) {{ chart.timeScale().fitContent(); }}
+    try {{ ch1.timeScale().setVisibleRange({{ from: P.from, to: T[N - 1] }}); }}
+    catch (e) {{ ch1.timeScale().fitContent(); }}
+    syncNow();
+  }};
+  const zoom = f => {{
+    const ts = ch1.timeScale(), r = ts.getVisibleLogicalRange(); if (!r) return;
+    const right = r.to, w = Math.max((r.to - r.from) * f, 5);   // 오른쪽(최근) 끝을 기준으로 확대·축소
+    ts.setVisibleLogicalRange({{ from: right - w, to: right }}); syncNow();
   }};
   showRange();
   document.getElementById('reset').addEventListener('click', showRange);
+  document.getElementById('zin').addEventListener('click', () => zoom(0.6));
+  document.getElementById('zout').addEventListener('click', () => zoom(1 / 0.6));
 
-  // 범례: 손가락을 댄 날짜의 값 (안 대면 마지막 날짜)
-  const byTime = new Map(P.ohlc.map((b, i) => [b.time, i]));
-  const n0 = v => Math.round(v).toLocaleString('ko-KR');
-  function draw(time) {{
-    if (time && typeof time === 'object') time = time.year + '-' + String(time.month).padStart(2,'0') + '-' + String(time.day).padStart(2,'0');
-    const i = byTime.has(time) ? byTime.get(time) : P.ohlc.length - 1, b = P.ohlc[i];
-    const prev = i > 0 ? P.ohlc[i - 1].close : b.open, ch = (b.close / prev - 1) * 100;
-    const cls = ch >= 0 ? 'u' : 'd';
-    let h = '<b>' + b.time + '</b> 시 ' + n0(b.open) + ' 고 ' + n0(b.high) + ' 저 ' + n0(b.low) +
-            ' 종 <b class="' + cls + '">' + n0(b.close) + ' (' + (ch >= 0 ? '+' : '') + ch.toFixed(2) + '%)</b>';
-    const parts = ov.map(({{ o }}) => {{
-      const pt = o.data.find(d => d.time === b.time);
-      return pt ? '<span style="color:' + o.color + '">' + o.name + ' ' + n0(pt.value) + '</span>' : '';
-    }}).filter(Boolean);
+  // ── 범례 + 두 차트 십자선 맞추기
+  const idx = new Map(T.map((t, i) => [t, i]));
+  const n0 = v => v == null ? '-' : Math.round(v).toLocaleString('ko-KR');
+  const toKey = t => (t && typeof t === 'object')
+    ? t.year + '-' + String(t.month).padStart(2, '0') + '-' + String(t.day).padStart(2, '0') : t;
+  function draw(i) {{
+    if (i == null) i = N - 1;
+    const prev = i > 0 ? P.c[i - 1] : P.o[i], ch = (P.c[i] / prev - 1) * 100, cls = ch >= 0 ? 'u' : 'd';
+    let h = '<b>' + T[i] + '</b> 시 ' + n0(P.o[i]) + ' 고 ' + n0(P.h[i]) + ' 저 ' + n0(P.l[i]) +
+            ' 종 <b class="' + cls + '">' + n0(P.c[i]) + ' (' + (ch >= 0 ? '+' : '') + ch.toFixed(2) + '%)</b>';
+    const parts = P.overlays.filter(o => o.vals[i] != null)
+      .map(o => '<span style="color:' + o.color + '">' + o.name + ' ' + n0(o.vals[i]) + '</span>');
     if (parts.length) h += '<br>' + parts.join(' · ');
     lg.innerHTML = h;
   }}
   draw(null);
-  chart.subscribeCrosshairMove(param => draw(param && param.time ? param.time : null));
+  let xbusy = false;   // 한쪽 십자선을 옮기면 다른 쪽 이벤트가 다시 불려 무한 반복되는 것 방지
+  ch1.subscribeCrosshairMove(p => {{
+    if (xbusy) return; xbusy = true;
+    const i = p && p.time != null ? idx.get(toKey(p.time)) : undefined; draw(i);
+    if (ch2 && anchor) {{
+      if (i != null && anchorVals[i] != null) ch2.setCrosshairPosition(anchorVals[i], T[i], anchor);
+      else ch2.clearCrosshairPosition();
+    }}
+    xbusy = false;
+  }});
+  if (ch2) ch2.subscribeCrosshairMove(p => {{
+    if (xbusy) return; xbusy = true;
+    const i = p && p.time != null ? idx.get(toKey(p.time)) : undefined; draw(i);
+    if (i != null && P.c[i] != null) ch1.setCrosshairPosition(P.c[i], T[i], main);
+    else ch1.clearCrosshairPosition();
+    xbusy = false;
+  }});
 }})();
 </script></body></html>"""
+    return html, total

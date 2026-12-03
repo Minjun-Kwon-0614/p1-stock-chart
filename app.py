@@ -30,7 +30,7 @@ importlib.reload(ind)
 importlib.reload(chart_lwc)
 build_html = chart_lwc.build_html
 
-REV = "r4"   # 수정할 때마다 r2, r3 … 로 올려서 반영 여부 확인
+REV = "r5"   # 수정할 때마다 r2, r3 … 로 올려서 반영 여부 확인
 
 st.set_page_config(page_title=f"P1-차트 ({REV})", page_icon="📈", layout="wide")
 
@@ -171,8 +171,9 @@ with st.expander("차트 설정 (이동평균 · 보조지표)", expanded=False)
 # ---------------------------------------------------------------- 데이터 준비
 days = PERIODS[period]
 view_start = date.today() - timedelta(days=days) if days else date(1990, 1, 1)
-# 봉 버튼이 차트 바로 위(데이터를 받은 뒤)에 있어서, 주·월봉 지표 계산에 충분하도록 넉넉히 받아 둔다
-fetch_start = view_start - timedelta(days=WARMUP_DAYS * 5) if days else view_start
+# 항상 전체 기간을 받아 둔다: 기간 선택은 '처음에 보여줄 구간'만 정하고,
+# 차트를 왼쪽으로 밀면 더 오래된 데이터까지 볼 수 있다 (r4까지는 기간+약 6년만 받아서 그 앞이 잘렸음)
+fetch_start = date(1990, 1, 1)
 
 raw, source, errs = load_prices(code, market, fetch_start.isoformat())
 if raw.empty:
@@ -212,8 +213,6 @@ tf, rule = TF[pick_tf or "일"]
 if rule == "Y" and days is not None:
     view_start = date(1990, 1, 1)   # 년봉은 짧은 기간에선 봉이 1~2개라 전체 기간으로 보여줌
     st.caption("년봉은 전체 기간으로 보여줘요.")
-    if raw.index[0] > pd.Timestamp("1991-01-01"):
-        raw, source, errs = load_prices(code, market, "1990-01-01")
 
 df = ind.resample_ohlcv(raw, rule)
 c, h, l, v = df["Close"], df["High"], df["Low"], df["Volume"]
@@ -240,13 +239,13 @@ cut = lambda s: s[mask]
 # ---------------------------------------------------------------- 차트
 panels = [p for p in lowers if p in ("거래량", *lower_data)]
 if engine.startswith("손가락"):
-    chart_h = 430 + 140 * len(panels)
-    components.html(build_html(
-        df, view_start, chart_type=chart_type, mas={n: calc[f"MA{n}"] for n in mas}, ma_colors=MA_COLORS, ma_width=MA_WIDTH,
-        bb=calc.get("bb"), ich=calc.get("ich"), panels=panels, lower=lower_calc, vol_ma=ind.sma(v, 20),
-        log_y=log_y, up=UP, down=DOWN, height=chart_h), height=chart_h + 6)
-    st.caption("두 손가락으로 벌리면 확대, 좁히면 축소 · 한 손가락으로 좌우 이동 · 차트를 짚으면 그날 값 표시 · "
-               "선택한 기간보다 앞쪽 데이터도 왼쪽으로 밀어서 볼 수 있어요.")
+    chart_html, chart_h = build_html(
+        df, view_start, chart_type=chart_type, mas={n: calc[f"MA{n}"] for n in mas}, ma_colors=MA_COLORS,
+        ma_width=MA_WIDTH, bb=calc.get("bb"), ich=calc.get("ich"), panels=panels, lower=lower_calc,
+        vol_ma=ind.sma(v, 20), log_y=log_y, up=UP, down=DOWN)
+    components.html(chart_html, height=chart_h + 6)
+    st.caption("두 손가락으로 벌리면 확대, 좁히면 축소(또는 +/− 버튼) · 한 손가락으로 좌우 이동 · "
+               "차트를 짚으면 그날 값 표시 · 왼쪽으로 밀면 상장 초기 데이터까지 볼 수 있어요.")
     render_plotly = False
 else:
     render_plotly = True
