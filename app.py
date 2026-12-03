@@ -30,7 +30,7 @@ importlib.reload(ind)
 importlib.reload(chart_lwc)
 build_html = chart_lwc.build_html
 
-REV = "r10"   # 수정할 때마다 r2, r3 … 로 올려서 반영 여부 확인
+REV = "r11"   # 수정할 때마다 r2, r3 … 로 올려서 반영 여부 확인
 
 st.set_page_config(page_title=f"P1-차트 ({REV})", page_icon="📈", layout="wide")
 
