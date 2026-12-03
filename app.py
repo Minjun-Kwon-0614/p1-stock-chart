@@ -17,10 +17,17 @@ import streamlit as st
 import streamlit.components.v1 as components
 from plotly.subplots import make_subplots
 
-import indicators as ind
-from chart_lwc import build_html
+import importlib
 
-REV = "r2"   # 수정할 때마다 r2, r3 … 로 올려서 반영 여부 확인
+import chart_lwc
+import indicators as ind
+
+# 서버가 이전 버전의 보조 파일을 메모리에 들고 있지 않도록 매번 새로 읽는다 (r2 오류 원인)
+importlib.reload(ind)
+importlib.reload(chart_lwc)
+build_html = chart_lwc.build_html
+
+REV = "r3"   # 수정할 때마다 r2, r3 … 로 올려서 반영 여부 확인
 
 st.set_page_config(page_title=f"P1-차트 ({REV})", page_icon="📈", layout="wide")
 
