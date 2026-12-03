@@ -30,11 +30,13 @@ def _vals(s: pd.Series, index: pd.Index, dec: int = 2) -> list:
 def build_html(df: pd.DataFrame, view_start, *, chart_type: str, mas: dict, ma_colors: dict,
                ma_width: dict | None = None, bb: pd.DataFrame | None, ich: pd.DataFrame | None,
                panels: list[str], lower: dict, vol_ma: pd.Series, log_y: bool, up: str, down: str,
-               main_h: int = 420, pane_h: int = 140) -> tuple[str, int]:
+               main_h: int = 420, pane_h: int = 140, prec: int | None = None) -> tuple[str, int]:
     """차트 HTML과 전체 높이(px)를 돌려준다. df·지표는 전체 기간 데이터."""
     ix = df.index
     ma_width = ma_width or {}
-    pd_ = 0 if df["Close"].median() >= 1000 else 2      # 가격이 큰 종목은 소수점 없이 보내 용량 절약
+    if prec is None:
+        prec = 0 if df["Close"].median() >= 1000 else 2
+    pd_ = prec                                           # 가격 소수점 자리 (큰 가격은 0자리로 용량 절약)
     overlays = [{"name": f"{n}이평", "color": ma_colors[n], "width": ma_width.get(n, 1), "style": 0,
                  "vals": _vals(s, ix, pd_)} for n, s in mas.items()]
     if bb is not None:
@@ -57,9 +59,9 @@ def build_html(df: pd.DataFrame, view_start, *, chart_type: str, mas: dict, ma_c
                           "levels": [30, 70], "precision": 1})
         elif p == "MACD":
             m = lower["MACD"]
-            panes.append({"hist": {"vals": _vals(m["hist"], ix, 0 if pd_ == 0 else 2), "color": "sign"},
-                          "lines": [{"color": "#1565c0", "vals": _vals(m["macd"], ix, 0 if pd_ == 0 else 2)},
-                                    {"color": "#ef6c00", "vals": _vals(m["signal"], ix, 0 if pd_ == 0 else 2)}],
+            panes.append({"hist": {"vals": _vals(m["hist"], ix, max(pd_, 2) if pd_ else 0), "color": "sign"},
+                          "lines": [{"color": "#1565c0", "vals": _vals(m["macd"], ix, max(pd_, 2) if pd_ else 0)},
+                                    {"color": "#ef6c00", "vals": _vals(m["signal"], ix, max(pd_, 2) if pd_ else 0)}],
                           "levels": [0], "precision": 2})
         elif p == "스토캐스틱":
             s = lower["스토캐스틱"]
@@ -75,7 +77,7 @@ def build_html(df: pd.DataFrame, view_start, *, chart_type: str, mas: dict, ma_c
         "o": _vals(df["Open"], ix, pd_), "h": _vals(df["High"], ix, pd_), "l": _vals(df["Low"], ix, pd_),
         "c": _vals(df["Close"], ix, pd_),
         "candle": chart_type == "캔들", "overlays": overlays, "panes": panes, "logY": log_y,
-        "up": up, "down": down, "from": pd.Timestamp(view_start).strftime("%Y-%m-%d"),
+        "up": up, "down": down, "prec": pd_, "from": pd.Timestamp(view_start).strftime("%Y-%m-%d"),
     }
     data = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).replace("</", "<\\/")
     lower_h = (pane_h * len(panes) + 28) if panes else 0
@@ -123,7 +125,7 @@ html,body{{margin:0;padding:0;background:#fff;font-family:-apple-system,"Apple S
   }});
   // 값이 없는 날도 {{time}}으로 넣어서 모든 시리즈가 같은 날짜 칸을 갖게 한다 (두 차트 정렬용)
   const series = vals => vals.map((v, i) => v == null ? {{ time: T[i] }} : {{ time: T[i], value: v }});
-  const intFmt = {{ type: 'price', precision: 0, minMove: 1 }};
+  const intFmt = {{ type: 'price', precision: P.prec, minMove: Math.pow(10, -P.prec) }};   // 가격 표시 형식
   const lineOpt = (color, extra) => Object.assign({{ color, lineWidth: 1, priceLineVisible: false,
       lastValueVisible: false, crosshairMarkerVisible: false }}, extra || {{}});
 
@@ -190,7 +192,7 @@ html,body{{margin:0;padding:0;background:#fff;font-family:-apple-system,"Apple S
 
   // ── 범례 + 두 차트 십자선 맞추기
   const idx = new Map(T.map((t, i) => [t, i]));
-  const n0 = v => v == null ? '-' : Math.round(v).toLocaleString('ko-KR');
+  const n0 = v => v == null ? '-' : v.toLocaleString('ko-KR', {{ minimumFractionDigits: P.prec, maximumFractionDigits: P.prec }});
   const toKey = t => (t && typeof t === 'object')
     ? t.year + '-' + String(t.month).padStart(2, '0') + '-' + String(t.day).padStart(2, '0') : t;
   function draw(i) {{

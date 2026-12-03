@@ -24,21 +24,23 @@ import importlib
 
 import chart_lwc
 import indicators as ind
+import markets as mk
 
 # 서버가 이전 버전의 보조 파일을 메모리에 들고 있지 않도록 매번 새로 읽는다 (r2 오류 원인)
 importlib.reload(ind)
 importlib.reload(chart_lwc)
+importlib.reload(mk)
 build_html = chart_lwc.build_html
 
-REV = "r12"   # 수정할 때마다 r2, r3 … 로 올려서 반영 여부 확인
+REV = "r13"   # 수정할 때마다 r2, r3 … 로 올려서 반영 여부 확인
 
 st.set_page_config(page_title=f"P1-차트 ({REV})", page_icon="📈", layout="wide")
 
 UP, DOWN = "#e0323c", "#2f6fd6"          # 국내 관례: 상승 빨강, 하락 파랑
 MA_COLORS = {5: "#00a3a3", 10: "#9c27b0", 20: "#c8a200", 60: "#2e7d32", 112: "#ff5ca8", 120: "#6d4c41",
              224: "#e00000", 240: "#607d8b", 400: "#ff8c00"}
-MA_WIDTH = {112: 2, 224: 2}
-EXTRA_COLORS = ["#8d6e63", "#5c6bc0", "#26a69a", "#ab47bc", "#7cb342", "#f06292", "#455a64", "#ffa726"]               # 112·224선은 굵게, 나머지는 1
+MA_WIDTH = {112: 2, 224: 2}               # 112·224선은 굵게, 나머지는 1
+EXTRA_COLORS = ["#8d6e63", "#5c6bc0", "#26a69a", "#ab47bc", "#7cb342", "#f06292", "#455a64", "#ffa726"]
 WARMUP_DAYS = 420                         # 240일 이평·일목 계산용 앞쪽 여유분
 
 # 종목 목록을 못 받을 때 쓰는 기본 목록
@@ -62,6 +64,33 @@ def load_listing() -> tuple[pd.DataFrame, bool]:
         return df.sort_values("Name").reset_index(drop=True), True
     except Exception:
         return FALLBACK, False
+
+
+@st.cache_data(ttl=12 * 3600, show_spinner="미국 종목 목록 불러오는 중…")
+def load_us_listing():
+    return mk.us_listing()
+
+
+@st.cache_data(ttl=12 * 3600, show_spinner="코인 목록 불러오는 중…")
+def load_coin_listing():
+    return mk.coin_listing()
+
+
+@st.cache_data(ttl=600, show_spinner="미국 주가 불러오는 중…")
+def load_us(code: str, start: str):
+    try:
+        return _normalize(mk.us_prices(code, start)), "야후", []
+    except Exception as e:
+        return pd.DataFrame(), "", [f"야후: {type(e).__name__} {str(e)[:80]}"]
+
+
+@st.cache_data(ttl=600, show_spinner="코인 시세 불러오는 중…")
+def load_coin(code: str, start: str):
+    try:
+        df, src = mk.coin_prices(code, start)
+        return _normalize(df), src, []
+    except Exception as e:
+        return pd.DataFrame(), "", [f"업비트·야후: {type(e).__name__} {str(e)[:80]}"]
 
 
 def _normalize(df: pd.DataFrame) -> pd.DataFrame:
@@ -183,23 +212,38 @@ def load_prices(code: str, market: str, start: str) -> tuple[pd.DataFrame, str, 
 # ---------------------------------------------------------------- 화면: 종목 선택
 st.markdown(f"### P1-차트 <span style='color:gray;font-size:0.6em'>({REV})</span>", unsafe_allow_html=True)
 
-listing, listing_ok = load_listing()
-labels = (listing["Name"] + " (" + listing["Code"] + ") · " + listing["Market"]).tolist()
-default = next((i for i, l in enumerate(labels) if "(005930)" in l), 0)
+MKTS = ["한국 주식", "미국 주식", "코인"]
+mkt = st.segmented_control("시장", MKTS, default="한국 주식", selection_mode="single", key="mkt",
+                           label_visibility="collapsed") or "한국 주식"
+
+if mkt == "한국 주식":
+    listing, listing_ok = load_listing()
+    labels = (listing["Name"] + " (" + listing["Code"] + ") · " + listing["Market"]).tolist()
+    default_code, manual_label, manual_ph = "005930", "목록에 없으면 6자리 종목코드 직접 입력", "예: 005930"
+elif mkt == "미국 주식":
+    listing, listing_ok = load_us_listing()
+    labels = (listing["Name"] + " (" + listing["Code"] + ") · " + listing["NameEng"].str[:28]).tolist()
+    default_code, manual_label, manual_ph = "AAPL", "목록에 없으면 티커 직접 입력", "예: PLTR"
+else:
+    listing, listing_ok = load_coin_listing()
+    labels = (listing["Name"] + " (" + listing["Code"] + ")").tolist()
+    default_code, manual_label, manual_ph = "BTC", "목록에 없으면 코인 심볼 직접 입력", "예: SUI"
+
+default = next((i for i, c in enumerate(listing["Code"]) if c == default_code), 0)
 pick = st.selectbox("종목 검색 (이름이나 코드를 입력)", range(len(labels)),
-                    index=default, format_func=lambda i: labels[i])
+                    index=default, format_func=lambda i: labels[i], key=f"pick_{mkt}")
 code, name, market = listing.iloc[pick][["Code", "Name", "Market"]]
 
-manual = st.text_input("목록에 없으면 6자리 종목코드 직접 입력", max_chars=6, placeholder="예: 005930")
-if manual.strip():
-    if manual.strip().isdigit() and len(manual.strip()) == 6:
-        code = manual.strip()
-        hit = listing[listing["Code"] == code]
-        name, market = (hit.iloc[0]["Name"], hit.iloc[0]["Market"]) if len(hit) else (code, "KOSPI")
-    else:
+manual = st.text_input(manual_label, placeholder=manual_ph, key=f"manual_{mkt}").strip().upper()
+if manual:
+    if mkt == "한국 주식" and not (manual.isdigit() and len(manual) == 6):
         st.warning("종목코드는 숫자 6자리예요.")
+    else:
+        code = manual
+        hit = listing[listing["Code"] == code]
+        name, market = (hit.iloc[0]["Name"], hit.iloc[0]["Market"]) if len(hit) else (code, "KOSPI" if mkt == "한국 주식" else "")
 if not listing_ok:
-    st.caption("⚠️ 전체 종목 목록을 받지 못해 주요 종목만 보여요. 코드 직접 입력은 됩니다.")
+    st.caption("⚠️ 전체 목록을 받지 못해 주요 종목만 보여요. 직접 입력은 됩니다.")
 
 # ---------------------------------------------------------------- 화면: 설정
 
@@ -250,7 +294,12 @@ with st.expander("차트 설정 (이동평균 · 보조지표)", expanded=False)
 # 데이터는 항상 전체 기간을 받고, 차트는 처음에 최근 1년만 보여준다 ('전체' 버튼으로 전체 보기)
 fetch_start = date(1990, 1, 1)
 
-raw, source, errs = load_prices(code, market, fetch_start.isoformat())
+if mkt == "한국 주식":
+    raw, source, errs = load_prices(code, market, fetch_start.isoformat())
+elif mkt == "미국 주식":
+    raw, source, errs = load_us(code, fetch_start.isoformat())
+else:
+    raw, source, errs = load_coin(code, fetch_start.isoformat())
 if raw.empty:
     st.error(f"{name}({code}) 주가를 불러오지 못했어요.")
     with st.expander("자세한 오류"):
@@ -264,18 +313,22 @@ chg = last - prev
 col = UP if chg > 0 else DOWN if chg < 0 else "#555"
 arrow = "▲" if chg > 0 else "▼" if chg < 0 else ""
 yr = raw[raw.index >= raw.index[-1] - pd.Timedelta(days=365)]
+med = float(raw["Close"].tail(250).median())
+PREC = 0 if med >= 1000 else 2 if med >= 1 else 4 if med >= 0.01 else 8   # 가격 소수점 자리
+money = (lambda x: f"${x:,.2f}") if mkt == "미국 주식" else (lambda x: f"{x:,.{PREC}f}원")
+num = lambda x: f"{x:,.{2 if mkt == '미국 주식' else PREC}f}"
 st.markdown(
     f"""<div style="line-height:1.5;margin:4px 0 2px">
 <span style="font-size:15px;font-weight:600">{html.escape(str(name))}</span>
 <span style="font-size:12px;color:gray"> {code} · {html.escape(str(market))}</span><br>
-<span style="font-size:17px;font-weight:600;color:{col}">{last:,.0f}원</span>
-<span style="font-size:13px;color:{col}"> {arrow}{abs(chg):,.0f} ({chg / prev * 100:+.2f}%)</span>
-<span style="font-size:12px;color:gray"> · {raw.index[-1]:%m/%d} 종가</span><br>
-<span style="font-size:12px;color:#444">52주 최고 <b style="color:{UP}">{yr['High'].max():,.0f}</b>
- · 최저 <b style="color:{DOWN}">{yr['Low'].min():,.0f}</b></span></div>""",
+<span style="font-size:17px;font-weight:600;color:{col}">{money(last)}</span>
+<span style="font-size:13px;color:{col}"> {arrow}{num(abs(chg))} ({chg / prev * 100:+.2f}%)</span>
+<span style="font-size:12px;color:gray"> · {raw.index[-1]:%m/%d} {"일봉 종가(한국시간 9시 기준)" if mkt == "코인" else "종가"}</span><br>
+<span style="font-size:12px;color:#444">52주 최고 <b style="color:{UP}">{num(yr['High'].max())}</b>
+ · 최저 <b style="color:{DOWN}">{num(yr['Low'].min())}</b></span></div>""",
     unsafe_allow_html=True)
 st.caption(f"데이터 출처: {source} · {raw.index[0]:%Y-%m-%d}부터 {len(raw):,}일 · "
-           "장 마감 후 확정되는 일봉 기준(실시간 아님)")
+           + ("24시간 거래, 오늘 봉은 진행 중" if mkt == "코인" else "장 마감 후 확정되는 일봉 기준(실시간 아님)"))
 # ---------------------------------------------------------------- 봉 버튼 (차트 바로 위, 한 줄)
 TF = {"일": ("일봉", "D"), "주": ("주봉", "W"), "월": ("월봉", "M"), "년": ("년봉", "Y")}
 pick_tf = st.segmented_control("봉", list(TF), default="일", selection_mode="single",
@@ -314,7 +367,7 @@ if engine.startswith("손가락"):
     chart_html, chart_h = build_html(
         df, view_start, chart_type=chart_type, mas={n: calc[f"MA{n}"] for n in mas}, ma_colors=ma_colors,
         ma_width=MA_WIDTH, bb=calc.get("bb"), ich=calc.get("ich"), panels=panels, lower=lower_calc,
-        vol_ma=ind.sma(v, 20), log_y=log_y, up=UP, down=DOWN)
+        vol_ma=ind.sma(v, 20), log_y=log_y, up=UP, down=DOWN, prec=2 if mkt == "미국 주식" else PREC)
     components.html(chart_html, height=chart_h + 6)
     st.caption("두 손가락으로 벌리면 확대, 좁히면 축소(또는 +/− 버튼) · 한 손가락으로 좌우 이동 · "
                "차트를 짚으면 그날 값 표시 · 왼쪽으로 밀면 상장 초기 데이터까지 볼 수 있어요.")
@@ -381,7 +434,7 @@ if render_plotly:
         fig.update_yaxes(title_text=p, title_font_size=11, row=r, col=1)
 
     # 주말·휴장일 빈칸 없애기: 데이터에 없는 날짜를 축에서 건너뜀
-    if tf == "일봉" and len(x) > 1:
+    if tf == "일봉" and mkt != "코인" and len(x) > 1:
         weekdays = pd.bdate_range(x.min(), x.max())
         holidays = weekdays.difference(x).strftime("%Y-%m-%d").tolist()
         fig.update_xaxes(rangebreaks=[dict(bounds=["sat", "mon"]), dict(values=holidays)])
@@ -395,7 +448,7 @@ if render_plotly:
         legend=dict(orientation="h", yanchor="bottom", y=1.0, x=0, font=dict(size=10)),
         template="plotly_white",
     )
-    fig.update_yaxes(type="log" if log_y else "linear", tickformat=",", row=1, col=1)
+    fig.update_yaxes(type="log" if log_y else "linear", tickformat=",.2f" if PREC else ",", row=1, col=1)
     fig.update_yaxes(side="right")
 
     cfg = {"scrollZoom": True, "displaylogo": False,
