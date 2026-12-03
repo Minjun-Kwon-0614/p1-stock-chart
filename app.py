@@ -30,14 +30,15 @@ importlib.reload(ind)
 importlib.reload(chart_lwc)
 build_html = chart_lwc.build_html
 
-REV = "r5"   # 수정할 때마다 r2, r3 … 로 올려서 반영 여부 확인
+REV = "r6"   # 수정할 때마다 r2, r3 … 로 올려서 반영 여부 확인
 
 st.set_page_config(page_title=f"P1-차트 ({REV})", page_icon="📈", layout="wide")
 
 UP, DOWN = "#e0323c", "#2f6fd6"          # 국내 관례: 상승 빨강, 하락 파랑
 MA_COLORS = {5: "#00a3a3", 10: "#9c27b0", 20: "#c8a200", 60: "#2e7d32", 112: "#ff5ca8", 120: "#6d4c41",
              224: "#e00000", 240: "#607d8b", 400: "#ff8c00"}
-MA_WIDTH = {112: 2, 224: 2}               # 112·224선은 굵게, 나머지는 1
+MA_WIDTH = {112: 2, 224: 2}
+EXTRA_COLORS = ["#8d6e63", "#5c6bc0", "#26a69a", "#ab47bc", "#7cb342", "#f06292", "#455a64", "#ffa726"]               # 112·224선은 굵게, 나머지는 1
 PERIODS = {"1개월": 31, "3개월": 92, "6개월": 183, "1년": 365, "3년": 365 * 3,
            "5년": 365 * 5, "10년": 365 * 10, "전체": None}
 WARMUP_DAYS = 420                         # 240일 이평·일목 계산용 앞쪽 여유분
@@ -163,7 +164,16 @@ with st.expander("차트 설정 (이동평균 · 보조지표)", expanded=False)
     engine = st.radio("차트 방식", ["손가락 확대 차트 (추천)", "기존 차트"], horizontal=True,
                       help="손가락 확대 차트: 두 손가락으로 벌리거나 좁혀서 확대·축소. 안 보이면 기존 차트로 바꿔 보세요.")
     chart_type = st.radio("차트 종류", ["캔들", "라인"], horizontal=True)
-    mas = st.multiselect("이동평균선 (일/주/월 단위는 봉 기준)", list(MA_COLORS), default=[5, 20, 60, 120, 112, 224, 400])
+    mas = st.multiselect("이동평균선 (일/주/월 단위는 봉 기준)", list(MA_COLORS), default=[5, 20, 60, 112, 224, 400])
+    custom = st.text_input("이동평균선 직접 추가 (숫자를 쉼표로 구분)", placeholder="예: 33, 75, 300")
+    extra = []
+    for tok in custom.replace(" ", "").split(","):
+        if tok.isdigit() and 2 <= int(tok) <= 1000:
+            if int(tok) not in mas + extra:   # 이미 켜져 있는 선은 그냥 둠
+                extra.append(int(tok))
+        elif tok:
+            st.caption(f"‘{tok}’은(는) 건너뛰었어요 (2~1000 사이 숫자만).")
+    mas = sorted(mas + extra)
     overlays = st.multiselect("가격 위에 겹치기", ["볼린저밴드", "일목균형표"], default=[])
     lowers = st.multiselect("아래 패널", ["거래량", "RSI", "MACD", "스토캐스틱", "OBV"], default=["거래량", "RSI", "MACD"])
     log_y = st.checkbox("가격 로그 스케일 (장기 차트에 유용)", value=False)
@@ -217,6 +227,9 @@ if rule == "Y" and days is not None:
 df = ind.resample_ohlcv(raw, rule)
 c, h, l, v = df["Close"], df["High"], df["Low"], df["Volume"]
 
+ma_colors = dict(MA_COLORS)
+for k, n in enumerate(x for x in mas if x not in MA_COLORS):   # 직접 추가한 선의 색
+    ma_colors[n] = EXTRA_COLORS[k % len(EXTRA_COLORS)]
 calc = {f"MA{n}": ind.sma(c, n) for n in mas}
 if "볼린저밴드" in overlays:
     calc["bb"] = ind.bollinger(c)
@@ -240,7 +253,7 @@ cut = lambda s: s[mask]
 panels = [p for p in lowers if p in ("거래량", *lower_data)]
 if engine.startswith("손가락"):
     chart_html, chart_h = build_html(
-        df, view_start, chart_type=chart_type, mas={n: calc[f"MA{n}"] for n in mas}, ma_colors=MA_COLORS,
+        df, view_start, chart_type=chart_type, mas={n: calc[f"MA{n}"] for n in mas}, ma_colors=ma_colors,
         ma_width=MA_WIDTH, bb=calc.get("bb"), ich=calc.get("ich"), panels=panels, lower=lower_calc,
         vol_ma=ind.sma(v, 20), log_y=log_y, up=UP, down=DOWN)
     components.html(chart_html, height=chart_h + 6)
@@ -266,7 +279,7 @@ if render_plotly:
 
     for n in mas:
         fig.add_trace(go.Scatter(x=x, y=cut(calc[f"MA{n}"]), name=f"{n}이평",
-                                 line=dict(color=MA_COLORS[n], width=1.2 * MA_WIDTH.get(n, 1))), row=1, col=1)
+                                 line=dict(color=ma_colors[n], width=1.2 * MA_WIDTH.get(n, 1))), row=1, col=1)
     if "bb" in calc:
         bb = calc["bb"][mask]
         fig.add_trace(go.Scatter(x=x, y=bb["upper"], name="BB 상단", line=dict(color="#8e8e8e", width=1, dash="dot")), row=1, col=1)
