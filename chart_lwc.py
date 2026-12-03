@@ -87,17 +87,17 @@ def build_html(df: pd.DataFrame, view_start, *, chart_type: str, mas: dict, ma_c
 html,body{{margin:0;padding:0;background:#fff;font-family:-apple-system,"Apple SD Gothic Neo","Noto Sans KR",sans-serif}}
 .box{{position:relative;width:100%}}
 #c1{{height:{main_h}px}} #c2{{height:{lower_h}px;border-top:1px solid #e3e3e3}}
-#legend{{position:absolute;left:6px;top:4px;z-index:5;font-size:11px;line-height:1.45;color:#333;pointer-events:none;
-  background:rgba(255,255,255,.85);padding:2px 5px;border-radius:4px;max-width:calc(100% - 190px)}}
+#legend{{position:absolute;left:6px;top:40px;z-index:5;font-size:11px;line-height:1.45;color:#333;pointer-events:none;
+  background:rgba(255,255,255,.85);padding:2px 5px;border-radius:4px;max-width:calc(100% - 90px)}}
 #legend b{{font-weight:600}} .u{{color:{up}}} .d{{color:{down}}}
-#tools{{position:absolute;right:76px;top:4px;z-index:6;display:flex;gap:4px}}
+#tools{{position:absolute;right:76px;top:4px;z-index:6;display:flex;gap:3px}}
 #tools button{{min-width:34px;height:32px;font-size:17px;line-height:1;border:1px solid #ccc;border-radius:7px;
   background:#fff;color:#333;padding:0 8px}}
 #tools button.txt{{font-size:12px}}
 #err{{display:none;padding:16px;color:#c00;font-size:14px}}
 </style></head><body>
 <div class="box"><div id="c1"></div><div id="legend"></div>
-  <div id="tools"><button id="zout" type="button" aria-label="축소">−</button><button id="zin" type="button" aria-label="확대">+</button><button id="reset" class="txt" type="button">전체</button></div></div>
+  <div id="tools"><button id="zout" type="button" aria-label="축소">−</button><button id="zin" type="button" aria-label="확대">+</button><button id="yr1" class="txt" type="button">1년</button><button id="all" class="txt" type="button">전체</button></div></div>
 <div class="box"><div id="c2"></div></div>
 <div id="err">차트 라이브러리를 불러오지 못했어요. 설정에서 '기존 차트'로 바꿔 보세요.</div>
 <script src="{LWC_URL}"></script>
@@ -170,7 +170,8 @@ html,body{{margin:0;padding:0;background:#fff;font-family:-apple-system,"Apple S
   // ── 처음 기간, +/- 버튼
   const syncNow = () => {{ if (ch2) {{ const r = ch1.timeScale().getVisibleLogicalRange(); if (r) ch2.timeScale().setVisibleLogicalRange(r); }} }};
   const showRange = () => {{
-    ch1.timeScale().fitContent();   // 항상 전체 기간
+    try {{ ch1.timeScale().setVisibleRange({{ from: P.from, to: T[N - 1] }}); }}   // 처음: 최근 1년
+    catch (e) {{ ch1.timeScale().fitContent(); }}
     syncNow();
   }};
   const zoom = f => {{
@@ -179,7 +180,8 @@ html,body{{margin:0;padding:0;background:#fff;font-family:-apple-system,"Apple S
     ts.setVisibleLogicalRange({{ from: right - w, to: right }}); syncNow();
   }};
   showRange();
-  document.getElementById('reset').addEventListener('click', showRange);
+  document.getElementById('yr1').addEventListener('click', showRange);
+  document.getElementById('all').addEventListener('click', () => {{ ch1.timeScale().fitContent(); syncNow(); }});
   document.getElementById('zin').addEventListener('click', () => zoom(0.6));
   document.getElementById('zout').addEventListener('click', () => zoom(1 / 0.6));
 

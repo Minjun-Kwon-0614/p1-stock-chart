@@ -30,7 +30,7 @@ importlib.reload(ind)
 importlib.reload(chart_lwc)
 build_html = chart_lwc.build_html
 
-REV = "r9"   # 수정할 때마다 r2, r3 … 로 올려서 반영 여부 확인
+REV = "r10"   # 수정할 때마다 r2, r3 … 로 올려서 반영 여부 확인
 
 st.set_page_config(page_title=f"P1-차트 ({REV})", page_icon="📈", layout="wide")
 
@@ -247,9 +247,7 @@ with st.expander("차트 설정 (이동평균 · 보조지표)", expanded=False)
     log_y = st.checkbox("가격 로그 스케일 (장기 차트에 유용)", value=False)
 
 # ---------------------------------------------------------------- 데이터 준비
-view_start = date(1990, 1, 1)   # 항상 전체 기간 (r9: 기간 선택 삭제)
-# 항상 전체 기간을 받아 둔다: 기간 선택은 '처음에 보여줄 구간'만 정하고,
-# 차트를 왼쪽으로 밀면 더 오래된 데이터까지 볼 수 있다 (r4까지는 기간+약 6년만 받아서 그 앞이 잘렸음)
+# 데이터는 항상 전체 기간을 받고, 차트는 처음에 최근 1년만 보여준다 ('전체' 버튼으로 전체 보기)
 fetch_start = date(1990, 1, 1)
 
 raw, source, errs = load_prices(code, market, fetch_start.isoformat())
@@ -287,6 +285,7 @@ TF = {"일": ("일봉", "D"), "주": ("주봉", "W"), "월": ("월봉", "M"), "�
 pick_tf = st.segmented_control("봉", list(TF), default="일", selection_mode="single",
                                key="tf", label_visibility="collapsed")
 tf, rule = TF[pick_tf or "일"]
+view_start = date(1990, 1, 1) if rule == "Y" else date.today() - timedelta(days=365)   # 처음 보여줄 구간: 1년 (년봉은 전체)
 
 df = ind.resample_ohlcv(raw, rule)
 c, h, l, v = df["Close"], df["High"], df["Low"], df["Volume"]
