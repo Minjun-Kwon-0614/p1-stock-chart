@@ -30,7 +30,7 @@ importlib.reload(ind)
 importlib.reload(chart_lwc)
 build_html = chart_lwc.build_html
 
-REV = "r7"   # 수정할 때마다 r2, r3 … 로 올려서 반영 여부 확인
+REV = "r8"   # 수정할 때마다 r2, r3 … 로 올려서 반영 여부 확인
 
 st.set_page_config(page_title=f"P1-차트 ({REV})", page_icon="📈", layout="wide")
 
@@ -38,7 +38,6 @@ UP, DOWN = "#e0323c", "#2f6fd6"          # 국내 관례: 상승 빨강, 하락 
 MA_COLORS = {5: "#00a3a3", 10: "#9c27b0", 20: "#c8a200", 60: "#2e7d32", 112: "#ff5ca8", 120: "#6d4c41",
              224: "#e00000", 240: "#607d8b", 400: "#ff8c00"}
 MA_WIDTH = {112: 2, 224: 2}
-MA_MORE = [3, 7, 15, 30, 33, 40, 45, 50, 75, 90, 100, 150, 200, 300, 480]
 EXTRA_COLORS = ["#8d6e63", "#5c6bc0", "#26a69a", "#ab47bc", "#7cb342", "#f06292", "#455a64", "#ffa726"]               # 112·224선은 굵게, 나머지는 1
 PERIODS = {"1개월": 31, "3개월": 92, "6개월": 183, "1년": 365, "3년": 365 * 3,
            "5년": 365 * 5, "10년": 365 * 10, "전체": None}
@@ -165,18 +164,41 @@ with st.expander("차트 설정 (이동평균 · 보조지표)", expanded=False)
     engine = st.radio("차트 방식", ["손가락 확대 차트 (추천)", "기존 차트"], horizontal=True,
                       help="손가락 확대 차트: 두 손가락으로 벌리거나 좁혀서 확대·축소. 안 보이면 기존 차트로 바꿔 보세요.")
     chart_type = st.radio("차트 종류", ["캔들", "라인"], horizontal=True)
-    mas = st.multiselect("이동평균선 (일/주/월 단위는 봉 기준)", list(MA_COLORS), default=[5, 20, 60, 112, 224, 400])
-    # 키보드 없이 누르기만 해서 추가 (홈 화면 아이콘으로 연 앱에서 키보드가 안 뜨는 경우 대비)
-    picked = st.pills("이동평균선 더 추가 (눌러서 켜기/끄기)", MA_MORE, selection_mode="multi", default=[]) or []
-    custom = st.text_input("목록에 없는 숫자 직접 입력 (쉼표로 구분)", placeholder="예: 33, 75, 300")
-    extra = [n for n in picked if n not in mas]
-    for tok in custom.replace(" ", "").split(","):
-        if tok.isdigit() and 2 <= int(tok) <= 1000:
-            if int(tok) not in mas + extra:   # 이미 켜져 있는 선은 그냥 둠
-                extra.append(int(tok))
-        elif tok:
-            st.caption(f"‘{tok}’은(는) 건너뛰었어요 (2~1000 사이 숫자만).")
-    mas = sorted(mas + extra)
+    ss = st.session_state
+    ss.setdefault("ma_opts", list(MA_COLORS))
+    ss.setdefault("mas", [5, 20, 60, 112, 224, 400])
+
+    def add_ma():
+        """입력칸의 숫자를 이동평균선 목록에 넣고 바로 켠다."""
+        added, bad = [], []
+        for tok in str(ss.get("ma_new", "")).replace(" ", "").split(","):
+            if tok.isdigit() and 2 <= int(tok) <= 1000:
+                n = int(tok)
+                if n not in ss.ma_opts:
+                    ss.ma_opts = sorted(ss.ma_opts + [n])
+                if n not in ss.mas:
+                    ss.mas = sorted(ss.mas + [n])
+                added.append(n)
+            elif tok:
+                bad.append(tok)
+        ss.ma_msg = (f"{', '.join(map(str, added))}일선 추가했어요. " if added else "") + \
+                    (f"‘{', '.join(bad)}’은(는) 2~1000 사이 숫자가 아니라 건너뛰었어요." if bad else "")
+        ss.ma_new = ""
+
+    mas = st.multiselect("이동평균선 (일/주/월 단위는 봉 기준)", ss.ma_opts, key="mas")
+    try:   # 입력칸(화면 반)과 버튼을 한 줄에: 폰에서도 줄바꿈되지 않는 가로 컨테이너
+        row = st.container(horizontal=True, vertical_alignment="bottom")
+    except TypeError:   # 예전 Streamlit
+        row = st.container()
+    with row:
+        try:
+            st.text_input("이동평균선 직접 입력", key="ma_new", placeholder="예: 33", width=170)
+        except TypeError:
+            st.text_input("이동평균선 직접 입력", key="ma_new", placeholder="예: 33")
+        st.button("추가", on_click=add_ma)
+    if ss.get("ma_msg"):
+        st.caption(ss.ma_msg)
+    mas = sorted(mas)
     overlays = st.multiselect("가격 위에 겹치기", ["볼린저밴드", "일목균형표"], default=[])
     lowers = st.multiselect("아래 패널", ["거래량", "RSI", "MACD", "스토캐스틱", "OBV"], default=["거래량", "RSI", "MACD"])
     log_y = st.checkbox("가격 로그 스케일 (장기 차트에 유용)", value=False)
