@@ -30,7 +30,7 @@ importlib.reload(ind)
 importlib.reload(chart_lwc)
 build_html = chart_lwc.build_html
 
-REV = "r11"   # 수정할 때마다 r2, r3 … 로 올려서 반영 여부 확인
+REV = "r12"   # 수정할 때마다 r2, r3 … 로 올려서 반영 여부 확인
 
 st.set_page_config(page_title=f"P1-차트 ({REV})", page_icon="📈", layout="wide")
 
@@ -276,10 +276,6 @@ st.markdown(
     unsafe_allow_html=True)
 st.caption(f"데이터 출처: {source} · {raw.index[0]:%Y-%m-%d}부터 {len(raw):,}일 · "
            "장 마감 후 확정되는 일봉 기준(실시간 아님)")
-if errs:
-    with st.expander("다른 데이터 소스 상태"):
-        st.write("\n".join(f"- {e}" for e in errs))
-
 # ---------------------------------------------------------------- 봉 버튼 (차트 바로 위, 한 줄)
 TF = {"일": ("일봉", "D"), "주": ("주봉", "W"), "월": ("월봉", "M"), "년": ("년봉", "Y")}
 pick_tf = st.segmented_control("봉", list(TF), default="일", selection_mode="single",
@@ -419,4 +415,7 @@ with st.expander("데이터 표 / CSV 내려받기"):
     st.download_button("CSV 내려받기", table.to_csv(encoding="utf-8-sig").encode("utf-8-sig"),
                        file_name=f"{code}_{tf}_{view.index[0]:%Y%m%d}_{view.index[-1]:%Y%m%d}.csv", mime="text/csv")
 
+if errs:
+    with st.expander("다른 데이터 소스 상태"):
+        st.write("\n".join(f"- {e}" for e in errs))
 st.caption("교육용 도구입니다. 투자 판단의 근거로 쓰기 전에 증권사 시세와 대조해 보세요.")
