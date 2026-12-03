@@ -8,10 +8,13 @@
 from __future__ import annotations
 
 import html
+import io
+import re
 from datetime import date, timedelta
 
 import FinanceDataReader as fdr
 import pandas as pd
+import requests
 import plotly.graph_objects as go
 import streamlit as st
 import streamlit.components.v1 as components
@@ -27,7 +30,7 @@ importlib.reload(ind)
 importlib.reload(chart_lwc)
 build_html = chart_lwc.build_html
 
-REV = "r3"   # 수정할 때마다 r2, r3 … 로 올려서 반영 여부 확인
+REV = "r4"   # 수정할 때마다 r2, r3 … 로 올려서 반영 여부 확인
 
 st.set_page_config(page_title=f"P1-차트 ({REV})", page_icon="📈", layout="wide")
 
@@ -74,20 +77,62 @@ def _normalize(df: pd.DataFrame) -> pd.DataFrame:
     return df
 
 
+def _naver_long(code: str, start: str) -> pd.DataFrame:
+    """네이버 차트 데이터를 직접 받는다.
+
+    FinanceDataReader의 네이버 소스는 최근 6,000거래일(약 24년)까지만 요청하도록 고정돼 있어서
+    그보다 오래된 데이터가 잘린다. 여기서는 최대 15,000봉을 요청한다.
+    """
+    url = ("https://fchart.stock.naver.com/sise.nhn?timeframe=day&count=15000&requestType=0&symbol=" + code)
+    r = requests.get(url, timeout=20, headers={"User-Agent": "Mozilla/5.0"})
+    r.raise_for_status()
+    rows = re.findall(r'<item data="(.*?)" />', r.text)
+    if not rows:
+        return pd.DataFrame()
+    df = pd.read_csv(io.StringIO("\n".join(rows)), sep="|", header=None, dtype={0: str},
+                     names=["Date", "Open", "High", "Low", "Close", "Volume"])
+    df["Date"] = pd.to_datetime(df["Date"], format="%Y%m%d")
+    return df.set_index("Date").sort_index().loc[start:]
+
+
+def _yahoo_adjusted(symbol: str, start: str) -> pd.DataFrame:
+    """야후의 Close는 액면분할이 반영되지 않은 가격이라 Adj Close 비율로 시가·고가·저가·종가를 맞춘다."""
+    df = fdr.DataReader(symbol, start)
+    if "Adj Close" in df.columns:
+        ratio = (df["Adj Close"] / df["Close"]).fillna(1.0)
+        for c in ("Open", "High", "Low", "Close"):
+            df[c] = df[c] * ratio
+    return df
+
+
 @st.cache_data(ttl=600, show_spinner="주가 불러오는 중…")
 def load_prices(code: str, market: str, start: str) -> tuple[pd.DataFrame, str, list[str]]:
-    """KRX → 네이버 → 야후 순으로 시도해서 처음 성공한 데이터를 돌려준다."""
+    """여러 소스를 시도해서 가장 오래된 날짜부터 있는 데이터를 고른다.
+
+    요청한 시작일 근처(40일 이내)부터 데이터가 있는 소스를 찾으면 바로 멈춘다.
+    """
     yahoo = f"YAHOO:{code}.{'KQ' if market.startswith('KOSDAQ') else 'KS'}"
-    errors = []
-    for label, symbol in (("KRX", f"KRX:{code}"), ("네이버", f"NAVER:{code}"), ("야후", yahoo)):
+    sources = (("KRX", lambda: fdr.DataReader(f"KRX:{code}", start)),
+               ("네이버", lambda: _naver_long(code, start)),
+               ("야후", lambda: _yahoo_adjusted(yahoo, start)))
+    want = pd.Timestamp(start) + pd.Timedelta(days=40)
+    best, best_label, errors = pd.DataFrame(), "", []
+    for label, get in sources:
+        if label == "야후" and not best.empty:
+            break   # 야후는 수정주가 처리 방식이 달라서 앞의 소스가 모두 실패했을 때만 쓴다
         try:
-            df = _normalize(fdr.DataReader(symbol, start))
-            if len(df) >= 5:
-                return df, label, errors
-            errors.append(f"{label}: 데이터 없음")
+            df = _normalize(get())
+            if len(df) < 5:
+                errors.append(f"{label}: 데이터 없음")
+                continue
+            if best.empty or df.index[0] < best.index[0]:
+                best, best_label = df, label
+            if df.index[0] <= want:
+                break
+            errors.append(f"{label}: {df.index[0]:%Y-%m-%d}부터만 있음")
         except Exception as e:  # 소스별 실패 사유를 모아서 보여준다
             errors.append(f"{label}: {type(e).__name__} {str(e)[:80]}")
-    return pd.DataFrame(), "", errors
+    return best, best_label, errors
 
 
 # ---------------------------------------------------------------- 화면: 종목 선택
@@ -153,7 +198,11 @@ st.markdown(
 <span style="font-size:12px;color:#444">52주 최고 <b style="color:{UP}">{yr['High'].max():,.0f}</b>
  · 최저 <b style="color:{DOWN}">{yr['Low'].min():,.0f}</b></span></div>""",
     unsafe_allow_html=True)
-st.caption(f"데이터 출처: {source} · 장 마감 후 확정되는 일봉 기준(실시간 아님) · 수정주가")
+st.caption(f"데이터 출처: {source} · {raw.index[0]:%Y-%m-%d}부터 {len(raw):,}일 · "
+           "장 마감 후 확정되는 일봉 기준(실시간 아님)")
+if errs:
+    with st.expander("다른 데이터 소스 상태"):
+        st.write("\n".join(f"- {e}" for e in errs))
 
 # ---------------------------------------------------------------- 봉 버튼 (차트 바로 위, 한 줄)
 TF = {"일": ("일봉", "D"), "주": ("주봉", "W"), "월": ("월봉", "M"), "년": ("년봉", "Y")}
