@@ -1,7 +1,8 @@
-"""P1 · 미션 1 — 한국 주식 차트 앱
+"""P1 · 미션 1 — 주식 차트 앱
 
-종목명/코드로 국내 주가(일·주·월봉)를 불러와 캔들차트, 거래량, 이동평균,
-볼린저밴드, 일목균형표, RSI, MACD, 스토캐스틱, OBV를 보여준다.
+화면: 관심목록(여러 목록, 현재가·등락률) → 종목 검색(☆로 추가) → 차트.
+한국 주식·미국 주식·코인(원화)의 캔들차트, 거래량, 이동평균, 볼린저밴드, 일목균형표,
+RSI, MACD, 스토캐스틱, OBV를 보여준다. 관심목록은 이 기기 브라우저에 저장된다.
 
 실행:  streamlit run app.py
 """
@@ -9,6 +10,8 @@ from __future__ import annotations
 
 import html
 import io
+import json
+import os
 import re
 from datetime import date, timedelta
 
@@ -32,7 +35,7 @@ importlib.reload(chart_lwc)
 importlib.reload(mk)
 build_html = chart_lwc.build_html
 
-REV = "r13"   # 수정할 때마다 r2, r3 … 로 올려서 반영 여부 확인
+REV = "r14"   # 수정할 때마다 r2, r3 … 로 올려서 반영 여부 확인
 
 st.set_page_config(page_title=f"P1-차트 ({REV})", page_icon="📈", layout="wide")
 
@@ -209,41 +212,256 @@ def load_prices(code: str, market: str, start: str) -> tuple[pd.DataFrame, str, 
     return best, best_label, errors
 
 
-# ---------------------------------------------------------------- 화면: 종목 선택
-st.markdown(f"### P1-차트 <span style='color:gray;font-size:0.6em'>({REV})</span>", unsafe_allow_html=True)
+# ================================================================ 화면 이동 · 관심목록
+# 화면: list(관심목록) → search(+ 버튼, 종목 검색·별 추가) / chart(종목 차트)
+# 관심목록은 이 기기의 브라우저에 저장된다 (localStorage, p1ui 컴포넌트가 담당)
+p1ui = components.declare_component("p1ui", path=os.path.join(os.path.dirname(os.path.abspath(__file__)), "p1ui"))
 
-MKTS = ["한국 주식", "미국 주식", "코인"]
-mkt = st.segmented_control("시장", MKTS, default="한국 주식", selection_mode="single", key="mkt",
-                           label_visibility="collapsed") or "한국 주식"
+MKT_OF = {"KR": "한국 주식", "US": "미국 주식", "COIN": "코인"}
+CODE_OF = {v: k for k, v in MKT_OF.items()}
+DEFAULT_LISTS = {"cur": 0, "lists": [{"name": "관심종목", "items": []}]}
 
-if mkt == "한국 주식":
-    listing, listing_ok = load_listing()
-    labels = (listing["Name"] + " (" + listing["Code"] + ") · " + listing["Market"]).tolist()
-    default_code, manual_label, manual_ph = "005930", "목록에 없으면 6자리 종목코드 직접 입력", "예: 005930"
-elif mkt == "미국 주식":
-    listing, listing_ok = load_us_listing()
-    labels = (listing["Name"] + " (" + listing["Code"] + ") · " + listing["NameEng"].str[:28]).tolist()
-    default_code, manual_label, manual_ph = "AAPL", "목록에 없으면 티커 직접 입력", "예: PLTR"
-else:
-    listing, listing_ok = load_coin_listing()
-    labels = (listing["Name"] + " (" + listing["Code"] + ")").tolist()
-    default_code, manual_label, manual_ph = "BTC", "목록에 없으면 코인 심볼 직접 입력", "예: SUI"
+ss = st.session_state
+ss.setdefault("view", "list")          # 지금 화면
+ss.setdefault("prev_view", "list")     # 차트에서 뒤로 갈 곳
+ss.setdefault("save_seq", 0)
+ss.setdefault("exit_seq", 0)
+ss.setdefault("back_seen", 0)
+ss.setdefault("edit", False)
+ss.setdefault("seen_nonce", set())
 
-default = next((i for i, c in enumerate(listing["Code"]) if c == default_code), 0)
-pick = st.selectbox("종목 검색 (이름이나 코드를 입력)", range(len(labels)),
-                    index=default, format_func=lambda i: labels[i], key=f"pick_{mkt}")
-code, name, market = listing.iloc[pick][["Code", "Name", "Market"]]
 
-manual = st.text_input(manual_label, placeholder=manual_ph, key=f"manual_{mkt}").strip().upper()
-if manual:
-    if mkt == "한국 주식" and not (manual.isdigit() and len(manual) == 6):
-        st.warning("종목코드는 숫자 6자리예요.")
+def save_lists():
+    ss.save_seq += 1
+
+
+def go(view: str):
+    if view == "chart":
+        ss.prev_view = ss.view if ss.view != "chart" else ss.prev_view
+    ss.view = view
+    ss.edit = False
+
+
+def new_event(ev) -> bool:
+    """컴포넌트 이벤트는 같은 값이 다시 넘어올 수 있어 nonce로 한 번만 처리"""
+    if not ev or not isinstance(ev, dict) or ev.get("nonce") in ss.seen_nonce:
+        return False
+    ss.seen_nonce.add(ev.get("nonce"))
+    return True
+
+
+# ---- 브리지: 저장된 관심목록 불러오기 · 저장 · 휴대폰 뒤로가기
+bridge = p1ui(mode="bridge", save=json.dumps(ss.get("lists", DEFAULT_LISTS), ensure_ascii=False)
+              if "lists" in ss else None, save_seq=ss.save_seq, exit_seq=ss.exit_seq, key="bridge", default=None)
+if "lists" not in ss:
+    if bridge is None:
+        st.caption("관심목록 불러오는 중…")
+        st.stop()
+    try:
+        data = json.loads(bridge.get("stored") or "null") or DEFAULT_LISTS
+        assert isinstance(data.get("lists"), list) and data["lists"]
+    except Exception:
+        data = json.loads(json.dumps(DEFAULT_LISTS))
+    ss.lists = data
+    ss.back_seen = bridge.get("back", 0)
+
+if bridge and bridge.get("back", 0) > ss.back_seen:       # 휴대폰·브라우저 뒤로가기
+    ss.back_seen = bridge["back"]
+    if ss.view == "chart":
+        go(ss.prev_view if ss.prev_view != "chart" else "list")
+    elif ss.view == "search":
+        go("list")
     else:
-        code = manual
-        hit = listing[listing["Code"] == code]
-        name, market = (hit.iloc[0]["Name"], hit.iloc[0]["Market"]) if len(hit) else (code, "KOSPI" if mkt == "한국 주식" else "")
-if not listing_ok:
-    st.caption("⚠️ 전체 목록을 받지 못해 주요 종목만 보여요. 직접 입력은 됩니다.")
+        ss.ask_exit = True
+
+L = ss.lists
+L["cur"] = min(max(int(L.get("cur", 0)), 0), len(L["lists"]) - 1)
+cur_list = L["lists"][L["cur"]]
+
+
+def item_key(it):
+    return f"{it['m']}:{it['c']}"
+
+
+def in_list(m, c):
+    return any(it["m"] == m and it["c"] == c for it in cur_list["items"])
+
+
+def toggle(m, c, n, x, on):
+    items = cur_list["items"]
+    if on and not in_list(m, c):
+        items.append({"m": m, "c": c, "n": n, "x": x})
+    if not on:
+        cur_list["items"] = [it for it in items if not (it["m"] == m and it["c"] == c)]
+    save_lists()
+
+
+def open_chart(m, c, n, x):
+    ss.item = {"m": m, "c": c, "n": n, "x": x}
+    go("chart")
+
+
+@st.cache_data(ttl=60, show_spinner=False)
+def load_quotes(keys: tuple):
+    return mk.quotes([tuple(k.split(":", 1)) for k in keys])
+
+
+def hrow():
+    """가로 한 줄 컨테이너 (폰에서도 줄바꿈 안 됨). 예전 Streamlit이면 일반 컨테이너."""
+    try:
+        return st.container(horizontal=True, vertical_alignment="center", horizontal_alignment="distribute")
+    except TypeError:
+        return st.container()
+
+
+def wide_button(label, **kw):
+    try:
+        return st.button(label, width="stretch", **kw)
+    except TypeError:
+        return st.button(label, use_container_width=True, **kw)
+
+
+# ---- 종료 확인 창
+if ss.get("ask_exit"):
+    ss.ask_exit = False          # 창을 X로 닫아도 다시 안 뜨게 한 번만 띄움
+    @st.dialog("앱을 종료할까요?")
+    def exit_dialog():
+        st.write("관심목록은 이 기기에 저장돼 있어요.")
+        with hrow():
+            if st.button("취소"):
+                st.rerun()
+            if st.button("종료", type="primary"):
+                ss.exit_seq += 1
+                ss.exiting = True
+                st.rerun()
+    exit_dialog()
+
+if ss.get("exiting"):
+    st.info("종료 중이에요. 화면이 그대로면 브라우저 탭이나 앱을 직접 닫아 주세요.")
+    if st.button("계속 쓰기"):
+        ss.exiting = False
+        st.rerun()
+
+# ================================================================ 화면 1: 관심목록
+if ss.view == "list":
+    with hrow():
+        with st.popover(f"☰ {cur_list['name']}"):
+            st.caption("목록 선택")
+            for i, lst in enumerate(L["lists"]):
+                mark = "✓ " if i == L["cur"] else ""
+                if st.button(f"{mark}{lst['name']} ({len(lst['items'])})", key=f"sel_{i}"):
+                    L["cur"] = i
+                    save_lists()
+                    st.rerun()
+            st.divider()
+            new_name = st.text_input("새 목록 이름", key="new_list_name", placeholder="예: 반도체")
+            if st.button("새 목록 만들기"):
+                L["lists"].append({"name": (new_name or f"목록 {len(L['lists']) + 1}").strip()[:20], "items": []})
+                L["cur"] = len(L["lists"]) - 1
+                save_lists()
+                st.rerun()
+            ren = st.text_input("지금 목록 이름 바꾸기", key="ren_list_name", placeholder=cur_list["name"])
+            if st.button("이름 바꾸기") and ren.strip():
+                cur_list["name"] = ren.strip()[:20]
+                save_lists()
+                st.rerun()
+            if len(L["lists"]) > 1 and st.button(f"‘{cur_list['name']}’ 목록 삭제"):
+                L["lists"].pop(L["cur"])
+                L["cur"] = 0
+                save_lists()
+                st.rerun()
+        st.markdown(f"<span style='color:gray;font-size:12px'>P1 ({REV})</span>", unsafe_allow_html=True)
+        if st.button("편집" if not ss.edit else "완료", key="edit_btn"):
+            ss.edit = not ss.edit
+            st.rerun()
+        if st.button("＋", key="add_btn", help="종목 검색해서 추가"):
+            go("search")
+            st.rerun()
+
+    items = cur_list["items"]
+    qs = load_quotes(tuple(item_key(it) for it in items)) if items else {}
+    rows = [{"k": item_key(it), "n": it["n"], "c": it["c"],
+             "label": {"KR": it.get("x") or "국내", "US": "미국", "COIN": "코인"}[it["m"]]} for it in items]
+    ev = p1ui(mode="list", items=rows, quotes=qs, edit=ss.edit, key=f"list_{L['cur']}", default=None,
+              empty="오른쪽 위 ＋ 버튼을 눌러 종목을 검색하고 ☆를 눌러 추가하세요.")
+    if new_event(ev):
+        i = ev.get("i", -1)
+        if 0 <= i < len(items):
+            it = items[i]
+            if ev["type"] == "remove":
+                toggle(it["m"], it["c"], it["n"], it.get("x", ""), False)
+                st.rerun()
+            elif ev["type"] == "open":
+                open_chart(it["m"], it["c"], it["n"], it.get("x", ""))
+                st.rerun()
+    if items:
+        st.caption("현재가·등락률은 1분마다 새로 받아요. 국내·미국은 전일 종가 대비, 코인은 한국시간 오전 9시 기준.")
+    st.stop()
+
+# ================================================================ 화면 2: 종목 검색 (+)
+if ss.view == "search":
+    with hrow():
+        if st.button("←", key="back_search", help="뒤로"):
+            go("list")
+            st.rerun()
+        st.markdown(f"**종목 추가** <span style='color:gray;font-size:13px'>→ {html.escape(cur_list['name'])}</span>",
+                    unsafe_allow_html=True)
+    smkt = st.segmented_control("시장", list(CODE_OF), default="한국 주식", selection_mode="single",
+                                key="search_mkt", label_visibility="collapsed") or "한국 주식"
+    m = CODE_OF[smkt]
+    lst, ok = (load_listing() if m == "KR" else load_us_listing() if m == "US" else load_coin_listing())
+    q = st.text_input("검색", key=f"q_{m}", placeholder="종목명이나 코드 (예: 삼성, 005930, AAPL, 비트)",
+                      label_visibility="collapsed").strip()
+    if q:
+        ql = q.lower()
+        hay = (lst["Name"].astype(str) + " " + lst["Code"].astype(str) + " " +
+               lst.get("NameEng", pd.Series("", index=lst.index)).astype(str)).str.lower()
+        hit = lst[hay.str.contains(re.escape(ql), regex=True)]
+        # 이름이 검색어로 시작하는 종목을 앞으로
+        hit = hit.assign(_s=~hit["Name"].astype(str).str.lower().str.startswith(ql)).sort_values("_s").drop(columns="_s")
+        shown = hit.head(60)
+    else:
+        shown = lst.head(30)
+    rows = []
+    for _, r in shown.iterrows():
+        sub = r.get("Market", "") if m == "KR" else (str(r.get("NameEng", ""))[:30] if m == "US" else "원화")
+        rows.append({"n": str(r["Name"]), "c": str(r["Code"]), "sub": sub, "x": str(r.get("Market", "")),
+                     "on": in_list(m, str(r["Code"]))})
+    if q and m != "KR" and not any(rw["c"].upper() == q.upper() for rw in rows) and re.fullmatch(r"[A-Za-z0-9.\-]{1,12}", q):
+        rows.insert(0, {"n": q.upper(), "c": q.upper(), "sub": "직접 입력한 코드", "x": "", "on": in_list(m, q.upper())})
+    if q and m == "KR" and re.fullmatch(r"\d{6}", q) and not any(rw["c"] == q for rw in rows):
+        rows.insert(0, {"n": q, "c": q, "sub": "직접 입력한 코드", "x": "KOSPI", "on": in_list(m, q)})
+    st.caption(("검색 결과" if q else "검색어를 넣거나 아래에서 골라요") + " · ☆를 누르면 목록에 추가돼요"
+               + ("" if ok else " · ⚠️ 전체 목록을 못 받아 주요 종목만 보여요"))
+    ev = p1ui(mode="results", rows=rows, key=f"res_{m}", default=None, empty="검색 결과가 없어요.")
+    if new_event(ev):
+        i = ev.get("i", -1)
+        if 0 <= i < len(rows):
+            rw = rows[i]
+            if ev["type"] == "star":
+                toggle(m, rw["c"], rw["n"], rw["x"], bool(ev.get("on")))
+                st.rerun()
+            elif ev["type"] == "open":
+                open_chart(m, rw["c"], rw["n"], rw["x"])
+                st.rerun()
+    st.stop()
+
+# ================================================================ 화면 3: 차트
+if "item" not in ss:
+    go("list")
+    st.rerun()
+it = ss.item
+mkt, code, name = MKT_OF[it["m"]], it["c"], it["n"]
+market = it.get("x") or ("KOSPI" if it["m"] == "KR" else "")
+with hrow():
+    if st.button("←", key="back_chart", help="뒤로"):
+        go(ss.prev_view if ss.prev_view != "chart" else "list")
+        st.rerun()
+    st.markdown(f"<span style='color:gray;font-size:12px'>P1-차트 ({REV})</span>", unsafe_allow_html=True)
+    on = in_list(it["m"], code)
+    if st.button("★" if on else "☆", key="star_chart", help="관심목록에 추가/빼기"):
+        toggle(it["m"], code, name, market, not on)
+        st.rerun()
 
 # ---------------------------------------------------------------- 화면: 설정
 

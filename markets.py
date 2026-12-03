@@ -6,6 +6,7 @@
 """
 from __future__ import annotations
 
+import re
 import time
 
 import FinanceDataReader as fdr
@@ -118,3 +119,69 @@ def coin_prices(symbol: str, start: str) -> tuple[pd.DataFrame, str]:
         pass
     df = fdr.DataReader(f"YAHOO:{symbol}-KRW", start)
     return df[["Open", "High", "Low", "Close", "Volume"]], "야후(원화 환산)"
+
+
+# ---------------------------------------------------------------- 관심목록용 현재가 · 등락률
+def _prec(price: float, market: str) -> int:
+    if market == "US":
+        return 2
+    return 0 if price >= 1000 else 2 if price >= 1 else 4 if price >= 0.01 else 8
+
+
+def quote_kr(code: str) -> dict:
+    """네이버 차트 데이터의 최근 2개 일봉 (장중에는 마지막 봉이 오늘 진행 중 값)."""
+    url = f"https://fchart.stock.naver.com/sise.nhn?timeframe=day&count=3&requestType=0&symbol={code}"
+    r = requests.get(url, headers=UA, timeout=8)
+    rows = re.findall(r'<item data="(.*?)" />', r.text)
+    closes = [float(x.split("|")[4]) for x in rows]
+    if len(closes) < 2:
+        raise ValueError("no data")
+    return {"price": closes[-1], "chg": closes[-1] / closes[-2] - 1}
+
+
+def quote_us(ticker: str) -> dict:
+    df = fdr.DataReader(ticker, (pd.Timestamp.today() - pd.Timedelta(days=14)).strftime("%Y-%m-%d"))
+    c = df["Close"].dropna()
+    return {"price": float(c.iloc[-1]), "chg": float(c.iloc[-1] / c.iloc[-2] - 1)}
+
+
+def quotes_coin(symbols: list[str]) -> dict:
+    """업비트 현재가 (여러 코인 한 번에). 등락률은 전일 종가(한국시간 9시) 대비."""
+    if not symbols:
+        return {}
+    r = requests.get("https://api.upbit.com/v1/ticker", params={"markets": ",".join(f"KRW-{s}" for s in symbols)},
+                     headers=UA, timeout=8)
+    r.raise_for_status()
+    return {t["market"][4:]: {"price": float(t["trade_price"]), "chg": float(t["signed_change_rate"])} for t in r.json()}
+
+
+def quotes(items: list[tuple[str, str]]) -> dict:
+    """items: [(시장 'KR'|'US'|'COIN', 코드)] → {"시장:코드": {price, chg, prec, cur}}"""
+    from concurrent.futures import ThreadPoolExecutor
+
+    out: dict = {}
+    coins = [c for m, c in items if m == "COIN"]
+    try:
+        for c, q in quotes_coin(coins).items():
+            out[f"COIN:{c}"] = q
+    except Exception:
+        pass
+
+    def one(mc):
+        m, c = mc
+        try:
+            return f"{m}:{c}", (quote_kr(c) if m == "KR" else quote_us(c))
+        except Exception:
+            return f"{m}:{c}", None
+
+    others = [(m, c) for m, c in items if m != "COIN"]
+    if others:
+        with ThreadPoolExecutor(max_workers=8) as ex:
+            for k, q in ex.map(one, others):
+                if q:
+                    out[k] = q
+    for k, q in out.items():
+        m = k.split(":")[0]
+        q["prec"] = _prec(q["price"], m)
+        q["cur"] = "USD" if m == "US" else "KRW"
+    return out

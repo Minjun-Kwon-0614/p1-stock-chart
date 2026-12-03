@@ -1,0 +1,155 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+  html, body { margin: 0; padding: 0; background: transparent;
+    font-family: -apple-system, "Apple SD Gothic Neo", "Noto Sans KR", sans-serif; color: #1f2328; }
+  .row { display: flex; align-items: center; gap: 10px; padding: 11px 6px; border-bottom: 1px solid #eef0f2;
+    cursor: pointer; -webkit-tap-highlight-color: rgba(0,0,0,.05); }
+  .row:active { background: #f5f6f7; }
+  .nm { flex: 1; min-width: 0; }
+  .nm b { display: block; font-size: 15px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .nm span { font-size: 12px; color: #8a9097; }
+  .px { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .px b { display: block; font-size: 15px; font-weight: 600; }
+  .px span { font-size: 12.5px; font-weight: 500; }
+  .u { color: #e0323c; } .d { color: #2f6fd6; } .z { color: #8a9097; }
+  .btn { flex: none; width: 40px; height: 40px; border: 0; background: none; font-size: 22px; line-height: 40px;
+    cursor: pointer; padding: 0; color: #c7ccd1; }
+  .btn.on { color: #f5b301; }
+  .btn.del { font-size: 18px; color: #e0323c; }
+  .empty { padding: 28px 8px; text-align: center; color: #8a9097; font-size: 14px; line-height: 1.6; }
+</style>
+</head>
+<body>
+<div id="root"></div>
+<script>
+/* P1 앱 전용 컴포넌트 하나로 세 가지 일을 한다 (args.mode)
+   - bridge : 화면에 안 보임. 관심목록을 이 기기(브라우저)에 저장/불러오기, 휴대폰 뒤로가기 가로채기
+   - list   : 관심목록 행 (이름 · 현재가 · 등락률), 누르면 열기 / 편집 모드에서 삭제
+   - results: 검색 결과 행, 별(★)로 목록에 추가·빼기, 행을 누르면 차트 열기
+*/
+const KEY = "p1_watchlists_v1";
+let args = {}, nonce = 0, backCount = 0, guardOn = false, lastSave = -1, lastExit = -1, sentInit = false;
+
+function send(type, data) {
+  window.parent.postMessage(Object.assign({ isStreamlitMessage: true, type }, data), "*");
+}
+function value(v) { nonce += 1; v.nonce = Date.now() + "-" + nonce; send("streamlit:setComponentValue", { value: v, dataType: "json" }); }
+function height(h) { send("streamlit:setFrameHeight", { height: h }); }
+function esc(s) { return String(s == null ? "" : s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])); }
+
+// ---------------------------------------------------------------- bridge
+function storeGet() { try { return window.localStorage.getItem(KEY); } catch (e) { return null; } }
+function storeSet(v) { try { window.localStorage.setItem(KEY, v); return true; } catch (e) { return false; } }
+
+function bridgeState() { return { type: "bridge", stored: storeGet(), back: backCount }; }
+
+function armGuard() {          // 뒤로가기를 한 번 받아낼 '빈 기록'을 하나 쌓아 둔다
+  try { history.pushState({ p1guard: Date.now() }, ""); guardOn = true; } catch (e) {}
+}
+window.addEventListener("popstate", function () {
+  if (window.__p1leaving) return;
+  backCount += 1;
+  armGuard();                  // 다시 쌓아 두고
+  value(bridgeState());        // 파이썬에 '뒤로가기 눌림'을 알림
+});
+
+function renderBridge(a) {
+  height(0);
+  if (a.save_seq != null && a.save_seq !== lastSave) {
+    lastSave = a.save_seq;
+    if (a.save != null) storeSet(a.save);
+  }
+  if (a.exit_seq != null && a.exit_seq !== lastExit) {
+    const first = lastExit === -1;
+    lastExit = a.exit_seq;
+    if (!first && a.exit_seq > 0) {   // 종료: 쌓아 둔 기록을 건너뛰고 이전 페이지(또는 앱 종료)로
+      window.__p1leaving = true;
+      try { history.go(-2); } catch (e) {}
+      try { window.top.close(); } catch (e) {}
+    }
+  }
+  if (!guardOn) armGuard();
+  if (!sentInit) { sentInit = true; value(bridgeState()); }
+}
+
+// ---------------------------------------------------------------- list
+function fmtPrice(q) {
+  if (!q || q.price == null) return "";
+  const dec = q.prec != null ? q.prec : 0;
+  const s = Number(q.price).toLocaleString("ko-KR", { minimumFractionDigits: dec, maximumFractionDigits: dec });
+  return q.cur === "USD" ? "$" + s : s;
+}
+function fmtChg(q) {
+  if (!q || q.chg == null) return { t: "-", c: "z" };
+  const v = q.chg * 100;
+  return { t: (v > 0 ? "+" : "") + v.toFixed(2) + "%", c: v > 0 ? "u" : v < 0 ? "d" : "z" };
+}
+
+function renderList(a) {
+  const items = a.items || [], quotes = a.quotes || {};
+  const root = document.getElementById("root");
+  if (!items.length) {
+    root.innerHTML = '<div class="empty">' + esc(a.empty || "목록이 비어 있어요.") + "</div>";
+  } else {
+    root.innerHTML = items.map((it, i) => {
+      const q = quotes[it.k] || null, ch = fmtChg(q);
+      const right = a.edit
+        ? '<button class="btn del" data-del="' + i + '" aria-label="삭제">✕</button>'
+        : '<div class="px"><b>' + esc(fmtPrice(q) || "…") + '</b><span class="' + ch.c + '">' + esc(ch.t) + "</span></div>";
+      return '<div class="row" data-i="' + i + '"><div class="nm"><b>' + esc(it.n) + "</b><span>" +
+        esc(it.c) + " · " + esc(it.label || "") + "</span></div>" + right + "</div>";
+    }).join("");
+  }
+  root.onclick = function (e) {
+    const del = e.target.closest("[data-del]");
+    if (del) { e.stopPropagation(); value({ type: "remove", i: Number(del.dataset.del) }); return; }
+    const row = e.target.closest(".row");
+    if (row && !a.edit) value({ type: "open", i: Number(row.dataset.i) });
+  };
+  height(document.body.scrollHeight + 2);
+}
+
+// ---------------------------------------------------------------- results
+function renderResults(a) {
+  const rows = a.rows || [], root = document.getElementById("root");
+  if (!rows.length) {
+    root.innerHTML = '<div class="empty">' + esc(a.empty || "검색 결과가 없어요.") + "</div>";
+  } else {
+    root.innerHTML = rows.map((r, i) =>
+      '<div class="row" data-i="' + i + '"><div class="nm"><b>' + esc(r.n) + "</b><span>" + esc(r.c) +
+      (r.sub ? " · " + esc(r.sub) : "") + '</span></div><button class="btn' + (r.on ? " on" : "") +
+      '" data-star="' + i + '" aria-label="관심목록에 ' + (r.on ? "빼기" : "추가") + '">' + (r.on ? "★" : "☆") + "</button></div>"
+    ).join("");
+  }
+  root.onclick = function (e) {
+    const st = e.target.closest("[data-star]");
+    if (st) {
+      e.stopPropagation();
+      const r = rows[Number(st.dataset.star)];
+      r.on = !r.on; st.classList.toggle("on", r.on); st.textContent = r.on ? "★" : "☆";   // 바로 보이게
+      value({ type: "star", i: Number(st.dataset.star), on: r.on });
+      return;
+    }
+    const row = e.target.closest(".row");
+    if (row) value({ type: "open", i: Number(row.dataset.i) });
+  };
+  height(document.body.scrollHeight + 2);
+}
+
+// ---------------------------------------------------------------- Streamlit 연결
+window.addEventListener("message", function (event) {
+  if (!event.data || event.data.type !== "streamlit:render") return;
+  args = event.data.args || {};
+  if (args.mode === "bridge") renderBridge(args);
+  else if (args.mode === "results") renderResults(args);
+  else renderList(args);
+});
+window.addEventListener("load", function () { send("streamlit:componentReady", { apiVersion: 1 }); });
+window.addEventListener("resize", function () { if (args.mode && args.mode !== "bridge") height(document.body.scrollHeight + 2); });
+</script>
+</body>
+</html>
