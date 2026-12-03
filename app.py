@@ -14,9 +14,11 @@ import FinanceDataReader as fdr
 import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
+import streamlit.components.v1 as components
 from plotly.subplots import make_subplots
 
 import indicators as ind
+from chart_lwc import build_html
 
 st.set_page_config(page_title="P1 주식 차트", page_icon="📈", layout="wide")
 
@@ -104,6 +106,8 @@ period = c1.selectbox("기간", list(PERIODS), index=3)
 tf = c2.selectbox("봉", ["일봉", "주봉", "월봉"], index=0)
 
 with st.expander("차트 설정 (이동평균 · 보조지표)", expanded=False):
+    engine = st.radio("차트 방식", ["손가락 확대 차트 (추천)", "기존 차트"], horizontal=True,
+                      help="손가락 확대 차트: 두 손가락으로 벌리거나 좁혀서 확대·축소. 안 보이면 기존 차트로 바꿔 보세요.")
     chart_type = st.radio("차트 종류", ["캔들", "라인"], horizontal=True)
     mas = st.multiselect("이동평균선 (일/주/월 단위는 봉 기준)", list(MA_COLORS), default=[5, 20, 60, 120])
     overlays = st.multiselect("가격 위에 겹치기", ["볼린저밴드", "일목균형표"], default=[])
@@ -158,88 +162,101 @@ st.caption(f"데이터 출처: {source} · 장 마감 후 확정되는 일봉 �
 
 # ---------------------------------------------------------------- 차트
 panels = [p for p in lowers if p in ("거래량", *lower_data)]
-rows = 1 + len(panels)
-heights = [0.55] + [0.45 / max(1, len(panels))] * len(panels) if panels else [1.0]
-fig = make_subplots(rows=rows, cols=1, shared_xaxes=True, vertical_spacing=0.025, row_heights=heights)
-x = view.index
-
-if chart_type == "캔들":
-    fig.add_trace(go.Candlestick(
-        x=x, open=view["Open"], high=view["High"], low=view["Low"], close=view["Close"], name="가격",
-        increasing=dict(line=dict(color=UP), fillcolor=UP), decreasing=dict(line=dict(color=DOWN), fillcolor=DOWN),
-    ), row=1, col=1)
+if engine.startswith("손가락"):
+    chart_h = 430 + 140 * len(panels)
+    components.html(build_html(
+        df, view_start, chart_type=chart_type, mas={n: calc[f"MA{n}"] for n in mas}, ma_colors=MA_COLORS,
+        bb=calc.get("bb"), ich=calc.get("ich"), panels=panels, lower=lower_calc, vol_ma=ind.sma(v, 20),
+        log_y=log_y, up=UP, down=DOWN, height=chart_h), height=chart_h + 6)
+    st.caption("두 손가락으로 벌리면 확대, 좁히면 축소 · 한 손가락으로 좌우 이동 · 차트를 짚으면 그날 값 표시 · "
+               "선택한 기간보다 앞쪽 데이터도 왼쪽으로 밀어서 볼 수 있어요.")
+    render_plotly = False
 else:
-    fig.add_trace(go.Scatter(x=x, y=view["Close"], name="종가", line=dict(color="#222", width=1.6)), row=1, col=1)
+    render_plotly = True
 
-for n in mas:
-    fig.add_trace(go.Scatter(x=x, y=cut(calc[f"MA{n}"]), name=f"{n}이평",
-                             line=dict(color=MA_COLORS[n], width=1.2)), row=1, col=1)
-if "bb" in calc:
-    bb = calc["bb"][mask]
-    fig.add_trace(go.Scatter(x=x, y=bb["upper"], name="BB 상단", line=dict(color="#8e8e8e", width=1, dash="dot")), row=1, col=1)
-    fig.add_trace(go.Scatter(x=x, y=bb["lower"], name="BB 하단", line=dict(color="#8e8e8e", width=1, dash="dot"),
-                             fill="tonexty", fillcolor="rgba(142,142,142,0.08)"), row=1, col=1)
-if "ich" in calc:
-    ic = calc["ich"][mask]
-    fig.add_trace(go.Scatter(x=x, y=ic["tenkan"], name="전환선", line=dict(color="#d81b60", width=1)), row=1, col=1)
-    fig.add_trace(go.Scatter(x=x, y=ic["kijun"], name="기준선", line=dict(color="#1e88e5", width=1)), row=1, col=1)
-    fig.add_trace(go.Scatter(x=x, y=ic["span_a"], name="선행스팬1", line=dict(color="rgba(224,50,60,0.5)", width=1)), row=1, col=1)
-    fig.add_trace(go.Scatter(x=x, y=ic["span_b"], name="선행스팬2", line=dict(color="rgba(47,111,214,0.5)", width=1),
-                             fill="tonexty", fillcolor="rgba(120,120,120,0.10)"), row=1, col=1)
+if render_plotly:
+    rows = 1 + len(panels)
+    heights = [0.55] + [0.45 / max(1, len(panels))] * len(panels) if panels else [1.0]
+    fig = make_subplots(rows=rows, cols=1, shared_xaxes=True, vertical_spacing=0.025, row_heights=heights)
+    x = view.index
 
-for r, p in enumerate(panels, start=2):
-    if p == "거래량":
-        colors = [UP if cl >= op else DOWN for op, cl in zip(view["Open"], view["Close"])]
-        fig.add_trace(go.Bar(x=x, y=view["Volume"], name="거래량", marker_color=colors, opacity=0.7), row=r, col=1)
-        vma = cut(ind.sma(v, 20))
-        fig.add_trace(go.Scatter(x=x, y=vma, name="거래량 20평", line=dict(color="#555", width=1)), row=r, col=1)
-    elif p == "RSI":
-        fig.add_trace(go.Scatter(x=x, y=cut(lower_calc["RSI"]), name="RSI(14)", line=dict(color="#7b1fa2", width=1.2)), row=r, col=1)
-        for lv in (30, 70):
-            fig.add_hline(y=lv, line=dict(color="#aaa", width=1, dash="dot"), row=r, col=1)
-        fig.update_yaxes(range=[0, 100], row=r, col=1)
-    elif p == "MACD":
-        mc = lower_calc["MACD"][mask]
-        fig.add_trace(go.Bar(x=x, y=mc["hist"], name="MACD 히스토그램",
-                             marker_color=[UP if val >= 0 else DOWN for val in mc["hist"].fillna(0)], opacity=0.6), row=r, col=1)
-        fig.add_trace(go.Scatter(x=x, y=mc["macd"], name="MACD(12,26)", line=dict(color="#1565c0", width=1.2)), row=r, col=1)
-        fig.add_trace(go.Scatter(x=x, y=mc["signal"], name="시그널(9)", line=dict(color="#ef6c00", width=1.2)), row=r, col=1)
-    elif p == "스토캐스틱":
-        stc = lower_calc["스토캐스틱"][mask]
-        fig.add_trace(go.Scatter(x=x, y=stc["k"], name="%K(14,3)", line=dict(color="#c62828", width=1.2)), row=r, col=1)
-        fig.add_trace(go.Scatter(x=x, y=stc["d"], name="%D(3)", line=dict(color="#1565c0", width=1.2)), row=r, col=1)
-        for lv in (20, 80):
-            fig.add_hline(y=lv, line=dict(color="#aaa", width=1, dash="dot"), row=r, col=1)
-        fig.update_yaxes(range=[0, 100], row=r, col=1)
-    elif p == "OBV":
-        fig.add_trace(go.Scatter(x=x, y=cut(lower_calc["OBV"]), name="OBV", line=dict(color="#00897b", width=1.2)), row=r, col=1)
-    fig.update_yaxes(title_text=p, title_font_size=11, row=r, col=1)
+    if chart_type == "캔들":
+        fig.add_trace(go.Candlestick(
+            x=x, open=view["Open"], high=view["High"], low=view["Low"], close=view["Close"], name="가격",
+            increasing=dict(line=dict(color=UP), fillcolor=UP), decreasing=dict(line=dict(color=DOWN), fillcolor=DOWN),
+        ), row=1, col=1)
+    else:
+        fig.add_trace(go.Scatter(x=x, y=view["Close"], name="종가", line=dict(color="#222", width=1.6)), row=1, col=1)
 
-# 주말·휴장일 빈칸 없애기: 데이터에 없는 날짜를 축에서 건너뜀
-if tf == "일봉" and len(x) > 1:
-    weekdays = pd.bdate_range(x.min(), x.max())
-    holidays = weekdays.difference(x).strftime("%Y-%m-%d").tolist()
-    fig.update_xaxes(rangebreaks=[dict(bounds=["sat", "mon"]), dict(values=holidays)])
+    for n in mas:
+        fig.add_trace(go.Scatter(x=x, y=cut(calc[f"MA{n}"]), name=f"{n}이평",
+                                 line=dict(color=MA_COLORS[n], width=1.2)), row=1, col=1)
+    if "bb" in calc:
+        bb = calc["bb"][mask]
+        fig.add_trace(go.Scatter(x=x, y=bb["upper"], name="BB 상단", line=dict(color="#8e8e8e", width=1, dash="dot")), row=1, col=1)
+        fig.add_trace(go.Scatter(x=x, y=bb["lower"], name="BB 하단", line=dict(color="#8e8e8e", width=1, dash="dot"),
+                                 fill="tonexty", fillcolor="rgba(142,142,142,0.08)"), row=1, col=1)
+    if "ich" in calc:
+        ic = calc["ich"][mask]
+        fig.add_trace(go.Scatter(x=x, y=ic["tenkan"], name="전환선", line=dict(color="#d81b60", width=1)), row=1, col=1)
+        fig.add_trace(go.Scatter(x=x, y=ic["kijun"], name="기준선", line=dict(color="#1e88e5", width=1)), row=1, col=1)
+        fig.add_trace(go.Scatter(x=x, y=ic["span_a"], name="선행스팬1", line=dict(color="rgba(224,50,60,0.5)", width=1)), row=1, col=1)
+        fig.add_trace(go.Scatter(x=x, y=ic["span_b"], name="선행스팬2", line=dict(color="rgba(47,111,214,0.5)", width=1),
+                                 fill="tonexty", fillcolor="rgba(120,120,120,0.10)"), row=1, col=1)
 
-fig.update_layout(
-    height=430 + 150 * len(panels),
-    margin=dict(l=8, r=8, t=8, b=8),
-    xaxis_rangeslider_visible=False,
-    hovermode="x unified",
-    dragmode="pan",
-    legend=dict(orientation="h", yanchor="bottom", y=1.0, x=0, font=dict(size=10)),
-    template="plotly_white",
-)
-fig.update_yaxes(type="log" if log_y else "linear", tickformat=",", row=1, col=1)
-fig.update_yaxes(side="right")
+    for r, p in enumerate(panels, start=2):
+        if p == "거래량":
+            colors = [UP if cl >= op else DOWN for op, cl in zip(view["Open"], view["Close"])]
+            fig.add_trace(go.Bar(x=x, y=view["Volume"], name="거래량", marker_color=colors, opacity=0.7), row=r, col=1)
+            vma = cut(ind.sma(v, 20))
+            fig.add_trace(go.Scatter(x=x, y=vma, name="거래량 20평", line=dict(color="#555", width=1)), row=r, col=1)
+        elif p == "RSI":
+            fig.add_trace(go.Scatter(x=x, y=cut(lower_calc["RSI"]), name="RSI(14)", line=dict(color="#7b1fa2", width=1.2)), row=r, col=1)
+            for lv in (30, 70):
+                fig.add_hline(y=lv, line=dict(color="#aaa", width=1, dash="dot"), row=r, col=1)
+            fig.update_yaxes(range=[0, 100], row=r, col=1)
+        elif p == "MACD":
+            mc = lower_calc["MACD"][mask]
+            fig.add_trace(go.Bar(x=x, y=mc["hist"], name="MACD 히스토그램",
+                                 marker_color=[UP if val >= 0 else DOWN for val in mc["hist"].fillna(0)], opacity=0.6), row=r, col=1)
+            fig.add_trace(go.Scatter(x=x, y=mc["macd"], name="MACD(12,26)", line=dict(color="#1565c0", width=1.2)), row=r, col=1)
+            fig.add_trace(go.Scatter(x=x, y=mc["signal"], name="시그널(9)", line=dict(color="#ef6c00", width=1.2)), row=r, col=1)
+        elif p == "스토캐스틱":
+            stc = lower_calc["스토캐스틱"][mask]
+            fig.add_trace(go.Scatter(x=x, y=stc["k"], name="%K(14,3)", line=dict(color="#c62828", width=1.2)), row=r, col=1)
+            fig.add_trace(go.Scatter(x=x, y=stc["d"], name="%D(3)", line=dict(color="#1565c0", width=1.2)), row=r, col=1)
+            for lv in (20, 80):
+                fig.add_hline(y=lv, line=dict(color="#aaa", width=1, dash="dot"), row=r, col=1)
+            fig.update_yaxes(range=[0, 100], row=r, col=1)
+        elif p == "OBV":
+            fig.add_trace(go.Scatter(x=x, y=cut(lower_calc["OBV"]), name="OBV", line=dict(color="#00897b", width=1.2)), row=r, col=1)
+        fig.update_yaxes(title_text=p, title_font_size=11, row=r, col=1)
 
-cfg = {"scrollZoom": True, "displaylogo": False,
-       "modeBarButtonsToRemove": ["lasso2d", "select2d", "autoScale2d"]}
-try:
-    st.plotly_chart(fig, width="stretch", config=cfg)
-except TypeError:  # 예전 Streamlit
-    st.plotly_chart(fig, use_container_width=True, config=cfg)
-st.caption("두 손가락으로 확대·이동, 더블탭하면 원래 크기로 돌아와요.")
+    # 주말·휴장일 빈칸 없애기: 데이터에 없는 날짜를 축에서 건너뜀
+    if tf == "일봉" and len(x) > 1:
+        weekdays = pd.bdate_range(x.min(), x.max())
+        holidays = weekdays.difference(x).strftime("%Y-%m-%d").tolist()
+        fig.update_xaxes(rangebreaks=[dict(bounds=["sat", "mon"]), dict(values=holidays)])
+
+    fig.update_layout(
+        height=430 + 150 * len(panels),
+        margin=dict(l=8, r=8, t=8, b=8),
+        xaxis_rangeslider_visible=False,
+        hovermode="x unified",
+        dragmode="pan",
+        legend=dict(orientation="h", yanchor="bottom", y=1.0, x=0, font=dict(size=10)),
+        template="plotly_white",
+    )
+    fig.update_yaxes(type="log" if log_y else "linear", tickformat=",", row=1, col=1)
+    fig.update_yaxes(side="right")
+
+    cfg = {"scrollZoom": True, "displaylogo": False,
+           "modeBarButtonsToRemove": ["lasso2d", "select2d", "autoScale2d"]}
+    try:
+        st.plotly_chart(fig, width="stretch", config=cfg)
+    except TypeError:  # 예전 Streamlit
+        st.plotly_chart(fig, use_container_width=True, config=cfg)
+    st.caption("+/- 버튼으로 확대·축소, 더블탭하면 원래 크기로 돌아와요.")
 
 # ---------------------------------------------------------------- 데이터 표 · 내려받기
 with st.expander("데이터 표 / CSV 내려받기"):
