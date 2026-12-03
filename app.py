@@ -30,7 +30,7 @@ importlib.reload(ind)
 importlib.reload(chart_lwc)
 build_html = chart_lwc.build_html
 
-REV = "r8"   # 수정할 때마다 r2, r3 … 로 올려서 반영 여부 확인
+REV = "r9"   # 수정할 때마다 r2, r3 … 로 올려서 반영 여부 확인
 
 st.set_page_config(page_title=f"P1-차트 ({REV})", page_icon="📈", layout="wide")
 
@@ -39,8 +39,6 @@ MA_COLORS = {5: "#00a3a3", 10: "#9c27b0", 20: "#c8a200", 60: "#2e7d32", 112: "#f
              224: "#e00000", 240: "#607d8b", 400: "#ff8c00"}
 MA_WIDTH = {112: 2, 224: 2}
 EXTRA_COLORS = ["#8d6e63", "#5c6bc0", "#26a69a", "#ab47bc", "#7cb342", "#f06292", "#455a64", "#ffa726"]               # 112·224선은 굵게, 나머지는 1
-PERIODS = {"1개월": 31, "3개월": 92, "6개월": 183, "1년": 365, "3년": 365 * 3,
-           "5년": 365 * 5, "10년": 365 * 10, "전체": None}
 WARMUP_DAYS = 420                         # 240일 이평·일목 계산용 앞쪽 여유분
 
 # 종목 목록을 못 받을 때 쓰는 기본 목록
@@ -106,6 +104,52 @@ def _yahoo_adjusted(symbol: str, start: str) -> pd.DataFrame:
     return df
 
 
+def _naver_sise_json(code: str, start: str) -> pd.DataFrame:
+    """네이버 일별시세 JSON(기간 지정형)으로 받는다. 차트 API보다 오래된 데이터가 있을 때 앞쪽을 채우는 데 쓴다."""
+    url = ("https://api.finance.naver.com/siseJson.naver?symbol=" + code + "&requestType=1&startTime="
+           + pd.Timestamp(start).strftime("%Y%m%d") + "&endTime=" + date.today().strftime("%Y%m%d") + "&timeframe=day")
+    r = requests.get(url, timeout=25, headers={"User-Agent": "Mozilla/5.0"})
+    r.raise_for_status()
+    rows = []
+    for m in re.finditer(r'\[\s*"(\d{8})"\s*,([^\]]*)\]', r.text):
+        nums = [x.strip() for x in m.group(2).split(",")]
+        try:
+            o, h, l, c, v = (float(x) for x in nums[:5])
+        except ValueError:
+            continue
+        rows.append((m.group(1), o, h, l, c, v))
+    df = pd.DataFrame(rows, columns=["Date", "Open", "High", "Low", "Close", "Volume"])
+    if df.empty:
+        return df
+    df["Date"] = pd.to_datetime(df["Date"], format="%Y%m%d")
+    return df.set_index("Date").sort_index()
+
+
+def _naver_stitched(code: str, start: str) -> pd.DataFrame:
+    """네이버 차트 데이터(수정주가)를 기본으로, 그보다 오래된 구간은 일별시세 데이터로 이어 붙인다.
+
+    두 데이터가 겹치는 첫 구간의 가격 비율로 앞쪽을 맞춰서, 액면분할 반영 방식이 달라도
+    이어 붙인 곳에서 가격이 튀지 않게 한다.
+    """
+    chart = _normalize(_naver_long(code, start))
+    try:
+        old = _normalize(_naver_sise_json(code, start))
+    except Exception:
+        old = pd.DataFrame()
+    if chart.empty:
+        return old
+    if old.empty or old.index[0] >= chart.index[0]:
+        return chart
+    overlap = chart.index.intersection(old.index)[:20]
+    if len(overlap) < 5:
+        return chart
+    ratio = float((chart.loc[overlap, "Close"] / old.loc[overlap, "Close"]).median())
+    head = old[old.index < chart.index[0]].copy()
+    for c in ("Open", "High", "Low", "Close"):
+        head[c] = head[c] * ratio
+    return pd.concat([head, chart]).sort_index()
+
+
 @st.cache_data(ttl=600, show_spinner="주가 불러오는 중…")
 def load_prices(code: str, market: str, start: str) -> tuple[pd.DataFrame, str, list[str]]:
     """여러 소스를 시도해서 가장 오래된 날짜부터 있는 데이터를 고른다.
@@ -114,7 +158,7 @@ def load_prices(code: str, market: str, start: str) -> tuple[pd.DataFrame, str, 
     """
     yahoo = f"YAHOO:{code}.{'KQ' if market.startswith('KOSDAQ') else 'KS'}"
     sources = (("KRX", lambda: fdr.DataReader(f"KRX:{code}", start)),
-               ("네이버", lambda: _naver_long(code, start)),
+               ("네이버", lambda: _naver_stitched(code, start)),
                ("야후", lambda: _yahoo_adjusted(yahoo, start)))
     want = pd.Timestamp(start) + pd.Timedelta(days=40)
     best, best_label, errors = pd.DataFrame(), "", []
@@ -128,9 +172,9 @@ def load_prices(code: str, market: str, start: str) -> tuple[pd.DataFrame, str, 
                 continue
             if best.empty or df.index[0] < best.index[0]:
                 best, best_label = df, label
+            errors.append(f"{label}: {df.index[0]:%Y-%m-%d}부터 {len(df):,}일")
             if df.index[0] <= want:
                 break
-            errors.append(f"{label}: {df.index[0]:%Y-%m-%d}부터만 있음")
         except Exception as e:  # 소스별 실패 사유를 모아서 보여준다
             errors.append(f"{label}: {type(e).__name__} {str(e)[:80]}")
     return best, best_label, errors
@@ -158,7 +202,6 @@ if not listing_ok:
     st.caption("⚠️ 전체 종목 목록을 받지 못해 주요 종목만 보여요. 코드 직접 입력은 됩니다.")
 
 # ---------------------------------------------------------------- 화면: 설정
-period = st.selectbox("기간", list(PERIODS), index=3)
 
 with st.expander("차트 설정 (이동평균 · 보조지표)", expanded=False):
     engine = st.radio("차트 방식", ["손가락 확대 차트 (추천)", "기존 차트"], horizontal=True,
@@ -204,8 +247,7 @@ with st.expander("차트 설정 (이동평균 · 보조지표)", expanded=False)
     log_y = st.checkbox("가격 로그 스케일 (장기 차트에 유용)", value=False)
 
 # ---------------------------------------------------------------- 데이터 준비
-days = PERIODS[period]
-view_start = date.today() - timedelta(days=days) if days else date(1990, 1, 1)
+view_start = date(1990, 1, 1)   # 항상 전체 기간 (r9: 기간 선택 삭제)
 # 항상 전체 기간을 받아 둔다: 기간 선택은 '처음에 보여줄 구간'만 정하고,
 # 차트를 왼쪽으로 밀면 더 오래된 데이터까지 볼 수 있다 (r4까지는 기간+약 6년만 받아서 그 앞이 잘렸음)
 fetch_start = date(1990, 1, 1)
@@ -245,9 +287,6 @@ TF = {"일": ("일봉", "D"), "주": ("주봉", "W"), "월": ("월봉", "M"), "�
 pick_tf = st.segmented_control("봉", list(TF), default="일", selection_mode="single",
                                key="tf", label_visibility="collapsed")
 tf, rule = TF[pick_tf or "일"]
-if rule == "Y" and days is not None:
-    view_start = date(1990, 1, 1)   # 년봉은 짧은 기간에선 봉이 1~2개라 전체 기간으로 보여줌
-    st.caption("년봉은 전체 기간으로 보여줘요.")
 
 df = ind.resample_ohlcv(raw, rule)
 c, h, l, v = df["Close"], df["High"], df["Low"], df["Volume"]

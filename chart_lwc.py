@@ -97,7 +97,7 @@ html,body{{margin:0;padding:0;background:#fff;font-family:-apple-system,"Apple S
 #err{{display:none;padding:16px;color:#c00;font-size:14px}}
 </style></head><body>
 <div class="box"><div id="c1"></div><div id="legend"></div>
-  <div id="tools"><button id="zout" type="button" aria-label="축소">−</button><button id="zin" type="button" aria-label="확대">+</button><button id="reset" class="txt" type="button">처음으로</button></div></div>
+  <div id="tools"><button id="zout" type="button" aria-label="축소">−</button><button id="zin" type="button" aria-label="확대">+</button><button id="reset" class="txt" type="button">전체</button></div></div>
 <div class="box"><div id="c2"></div></div>
 <div id="err">차트 라이브러리를 불러오지 못했어요. 설정에서 '기존 차트'로 바꿔 보세요.</div>
 <script src="{LWC_URL}"></script>
@@ -112,7 +112,7 @@ html,body{{margin:0;padding:0;background:#fff;font-family:-apple-system,"Apple S
               panes: {{ separatorColor: '#e3e3e3', enableResize: true }} }},
     grid: {{ vertLines: {{ color: '#f3f3f3' }}, horzLines: {{ color: '#f3f3f3' }} }},
     rightPriceScale: {{ borderVisible: false, minimumWidth: 72 }},   // 두 차트의 세로축 폭을 맞춰 날짜 위치 정렬
-    timeScale: {{ borderVisible: false, rightOffset: 3, minBarSpacing: 0.2 }},
+    timeScale: {{ borderVisible: false, rightOffset: 3, minBarSpacing: 0.01 }},   // 전체 기간을 한 화면에 담을 수 있게 (기본값 0.5면 화면 폭만큼만 보임)
     crosshair: {{ mode: C.CrosshairMode.Normal }},
     localization: {{ locale: 'ko-KR', dateFormat: 'yyyy-MM-dd' }},
     handleScroll: {{ vertTouchDrag: false }},   // 세로로 쓸면 페이지가 스크롤되게
@@ -170,8 +170,7 @@ html,body{{margin:0;padding:0;background:#fff;font-family:-apple-system,"Apple S
   // ── 처음 기간, +/- 버튼
   const syncNow = () => {{ if (ch2) {{ const r = ch1.timeScale().getVisibleLogicalRange(); if (r) ch2.timeScale().setVisibleLogicalRange(r); }} }};
   const showRange = () => {{
-    try {{ ch1.timeScale().setVisibleRange({{ from: P.from, to: T[N - 1] }}); }}
-    catch (e) {{ ch1.timeScale().fitContent(); }}
+    ch1.timeScale().fitContent();   // 항상 전체 기간
     syncNow();
   }};
   const zoom = f => {{
