@@ -31,8 +31,8 @@
    - list   : 관심목록 행 (이름 · 현재가 · 등락률), 누르면 열기 / 편집 모드에서 삭제
    - results: 검색 결과 행, 별(★)로 목록에 추가·빼기, 행을 누르면 차트 열기
 */
-const KEY = "p1_watchlists_v1";
-let args = {}, nonce = 0, backCount = 0, guardOn = false, lastSave = -1, lastExit = -1, sentInit = false;
+const KEY = "p1_watchlists_v1", AUTH_KEY = "p1_auth_v1";   // 관심목록 / 로그인 유지 정보
+let args = {}, nonce = 0, backCount = 0, guardOn = false, lastSave = -1, lastExit = -1, lastAuth = -1, sentInit = false;
 
 function send(type, data) {
   window.parent.postMessage(Object.assign({ isStreamlitMessage: true, type }, data), "*");
@@ -42,10 +42,11 @@ function height(h) { send("streamlit:setFrameHeight", { height: h }); }
 function esc(s) { return String(s == null ? "" : s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])); }
 
 // ---------------------------------------------------------------- bridge
-function storeGet() { try { return window.localStorage.getItem(KEY); } catch (e) { return null; } }
-function storeSet(v) { try { window.localStorage.setItem(KEY, v); return true; } catch (e) { return false; } }
+function storeGet(k) { try { return window.localStorage.getItem(k || KEY); } catch (e) { return null; } }
+function storeSet(v, k) { try { window.localStorage.setItem(k || KEY, v); return true; } catch (e) { return false; } }
+function storeDel(k) { try { window.localStorage.removeItem(k); } catch (e) {} }
 
-function bridgeState() { return { type: "bridge", stored: storeGet(), back: backCount }; }
+function bridgeState() { return { type: "bridge", stored: storeGet(KEY), auth: storeGet(AUTH_KEY), back: backCount }; }
 
 function armGuard() {          // 뒤로가기를 한 번 받아낼 '빈 기록'을 하나 쌓아 둔다
   try { history.pushState({ p1guard: Date.now() }, ""); guardOn = true; } catch (e) {}
@@ -62,6 +63,13 @@ function renderBridge(a) {
   if (a.save_seq != null && a.save_seq !== lastSave) {
     lastSave = a.save_seq;
     if (a.save != null) storeSet(a.save);
+  }
+  if (a.auth_seq != null && a.auth_seq !== lastAuth) {   // 로그인 유지 정보 저장('' 이면 로그아웃)
+    const first = lastAuth === -1;
+    lastAuth = a.auth_seq;
+    if (!first || a.auth_seq > 0) {
+      if (a.auth) storeSet(a.auth, AUTH_KEY); else if (a.auth === "") storeDel(AUTH_KEY);
+    }
   }
   if (a.exit_seq != null && a.exit_seq !== lastExit) {
     const first = lastExit === -1;

@@ -48,3 +48,16 @@ streamlit run app.py
 - 실시간 시세가 아니라 일봉 기준입니다. 장중에는 당일 봉이 소스에 따라 지연되거나 없을 수 있어요.
 - 소스마다 수정주가 처리와 데이터 오류가 조금씩 다릅니다. 이상한 값이 보이면 증권사 차트와 대조하세요.
 - 일목균형표 선행스팬은 마지막 날짜 이후(미래 26일) 구간은 그리지 않습니다.
+
+## 로그인 · 온라인 저장 (선택)
+관심목록을 서버(Supabase, 무료)에 저장해서 다른 기기에서도 같은 계정으로 불러온다.
+1. supabase.com 에서 프로젝트 만들기 → SQL Editor에 `supabase_setup.sql` 내용 붙여넣고 Run
+2. (권장) Authentication → Sign In / Providers → Email → Confirm email 끄기
+3. Project URL과 Publishable key(또는 anon public key) 복사
+4. Streamlit 앱 Settings → Secrets 에 저장
+```
+SUPABASE_URL = "https://xxxx.supabase.co"
+SUPABASE_KEY = "sb_publishable_..."
+```
+Secrets가 없으면 로그인 버튼이 안 보이고 이 기기에만 저장된다.
+무료 프로젝트는 1주일 동안 사용이 거의 없으면 일시 정지되며, Supabase 화면에서 다시 켤 수 있다(1년 안).

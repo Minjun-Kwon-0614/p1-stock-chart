@@ -12,6 +12,7 @@ import html
 import io
 import json
 import os
+import time
 import re
 from datetime import date, timedelta
 
@@ -26,6 +27,7 @@ from plotly.subplots import make_subplots
 import importlib
 
 import chart_lwc
+import cloud
 import indicators as ind
 import markets as mk
 
@@ -33,9 +35,10 @@ import markets as mk
 importlib.reload(ind)
 importlib.reload(chart_lwc)
 importlib.reload(mk)
+importlib.reload(cloud)
 build_html = chart_lwc.build_html
 
-REV = "r14"   # 수정할 때마다 r2, r3 … 로 올려서 반영 여부 확인
+REV = "r15"   # 수정할 때마다 r2, r3 … 로 올려서 반영 여부 확인
 
 st.set_page_config(page_title=f"P1-차트 ({REV})", page_icon="📈", layout="wide")
 
@@ -229,10 +232,63 @@ ss.setdefault("exit_seq", 0)
 ss.setdefault("back_seen", 0)
 ss.setdefault("edit", False)
 ss.setdefault("seen_nonce", set())
+ss.setdefault("auth", None)            # 로그인 정보 {email, access, refresh, uid, exp}
+ss.setdefault("auth_seq", 0)           # 로그인 유지 정보를 기기에 저장할 때마다 +1
+ss.setdefault("auth_save", None)
+ss.setdefault("cloud_updated", "")
+
+
+def _cloud():
+    """Secrets에 Supabase 주소·키가 있으면 온라인 저장 사용"""
+    try:
+        url, key = st.secrets.get("SUPABASE_URL", ""), st.secrets.get("SUPABASE_KEY", "")
+    except Exception:
+        return None
+    return cloud.Cloud(url, key) if url and key else None
+
+
+CLOUD = _cloud()
+
+
+def remember_login(sess):
+    ss.auth = sess
+    ss.auth_save = json.dumps({"refresh": sess["refresh"], "email": sess["email"]})
+    ss.auth_seq += 1
+
+
+def forget_login():
+    if ss.auth and CLOUD:
+        CLOUD.sign_out(ss.auth["access"])
+    ss.auth, ss.auth_save, ss.cloud_updated = None, "", ""
+    ss.auth_seq += 1
+
+
+def token() -> str:
+    """만료가 가까우면 새 토큰으로 바꿔서 돌려줌"""
+    if time.time() > ss.auth["exp"]:
+        remember_login(CLOUD.refresh(ss.auth["refresh"]))
+    return ss.auth["access"]
+
+
+def pull_cloud(first: bool = False):
+    """서버의 관심목록이 더 새로우면 가져오고, 서버에 아직 없으면 지금 목록을 올림"""
+    data, upd = CLOUD.load(token())
+    if data and isinstance(data.get("lists"), list) and data["lists"]:
+        if upd != ss.cloud_updated:
+            ss.lists, ss.cloud_updated = data, upd
+            ss.save_seq += 1                      # 이 기기에도 같이 저장
+    elif first:
+        ss.cloud_updated = CLOUD.save(token(), ss.auth["uid"], ss.lists)
 
 
 def save_lists():
-    ss.save_seq += 1
+    ss.save_seq += 1                              # 이 기기에 저장
+    if ss.auth and CLOUD:                         # 로그인했으면 서버에도 저장
+        try:
+            ss.cloud_updated = CLOUD.save(token(), ss.auth["uid"], ss.lists)
+            ss.cloud_err = ""
+        except Exception as e:
+            ss.cloud_err = f"서버 저장 실패: {e}"
 
 
 def go(view: str):
@@ -252,7 +308,8 @@ def new_event(ev) -> bool:
 
 # ---- 브리지: 저장된 관심목록 불러오기 · 저장 · 휴대폰 뒤로가기
 bridge = p1ui(mode="bridge", save=json.dumps(ss.get("lists", DEFAULT_LISTS), ensure_ascii=False)
-              if "lists" in ss else None, save_seq=ss.save_seq, exit_seq=ss.exit_seq, key="bridge", default=None)
+              if "lists" in ss else None, save_seq=ss.save_seq, exit_seq=ss.exit_seq,
+              auth=ss.auth_save, auth_seq=ss.auth_seq, key="bridge", default=None)
 if "lists" not in ss:
     if bridge is None:
         st.caption("관심목록 불러오는 중…")
@@ -264,6 +321,15 @@ if "lists" not in ss:
         data = json.loads(json.dumps(DEFAULT_LISTS))
     ss.lists = data
     ss.back_seen = bridge.get("back", 0)
+    if CLOUD and bridge.get("auth"):              # 이 기기에 로그인 정보가 남아 있으면 자동 로그인
+        try:
+            remember_login(CLOUD.refresh(json.loads(bridge["auth"])["refresh"]))
+            pull_cloud(first=True)
+        except Exception as e:
+            ss.auth, ss.auth_save = None, ""
+            ss.auth_seq += 1
+            ss.cloud_err = f"자동 로그인 실패, 다시 로그인해 주세요 ({e})"
+    st.rerun()                                    # 불러온 목록·로그인 정보를 기기에 반영
 
 if bridge and bridge.get("back", 0) > ss.back_seen:       # 휴대폰·브라우저 뒤로가기
     ss.back_seen = bridge["back"]
@@ -342,8 +408,57 @@ if ss.get("exiting"):
         ss.exiting = False
         st.rerun()
 
+def account_box():
+    """로그인 / 회원가입 / 로그아웃"""
+    if ss.auth:
+        st.write(f"**{ss.auth['email']}**")
+        st.caption("관심목록이 서버에 저장돼서 다른 기기에서 같은 계정으로 로그인하면 그대로 보여요.")
+        if st.button("로그아웃", key="logout"):
+            forget_login()
+            st.rerun()
+        return
+    mode = st.segmented_control("계정", ["로그인", "회원가입"], default="로그인", key="acct_mode",
+                                label_visibility="collapsed") or "로그인"
+    email = st.text_input("이메일", key="acct_email").strip()
+    pw = st.text_input("비밀번호 (6자 이상)", type="password", key="acct_pw")
+    if st.button(mode, type="primary", key="acct_go"):
+        if not email or not pw:
+            st.warning("이메일과 비밀번호를 넣어 주세요.")
+            return
+        ok = False
+        try:
+            if mode == "로그인":
+                sess = CLOUD.sign_in(email, pw)
+            else:
+                sess = CLOUD.sign_up(email, pw)
+                if sess is None:
+                    st.success("가입 완료! 메일함의 인증 링크를 누른 뒤 '로그인'으로 들어오세요.")
+                    return
+            remember_login(sess)
+            pull_cloud(first=True)
+            ss.cloud_err = ""
+            ok = True
+        except cloud.CloudError as e:
+            st.error(str(e))
+        except Exception as e:
+            st.error(f"연결 실패: {e}")
+        if ok:
+            st.rerun()   # try 밖에서 (st.rerun은 내부적으로 예외를 써서 화면을 다시 그림)
+    st.caption("처음 로그인하면 지금 이 기기의 목록이 서버로 올라가요. 서버에 이미 목록이 있으면 그걸 불러와요.")
+
+
 # ================================================================ 화면 1: 관심목록
 if ss.view == "list":
+    if ss.auth and CLOUD:                          # 다른 기기에서 바꾼 내용 가져오기
+        try:
+            pull_cloud()
+            L = ss.lists
+            L["cur"] = min(max(int(L.get("cur", 0)), 0), len(L["lists"]) - 1)
+            cur_list = L["lists"][L["cur"]]
+        except Exception as e:
+            ss.cloud_err = f"서버에서 불러오기 실패: {e}"
+    if ss.get("cloud_err"):
+        st.warning(ss.cloud_err)
     with hrow():
         with st.popover(f"☰ {cur_list['name']}"):
             st.caption("목록 선택")
@@ -370,7 +485,9 @@ if ss.view == "list":
                 L["cur"] = 0
                 save_lists()
                 st.rerun()
-        st.markdown(f"<span style='color:gray;font-size:12px'>P1 ({REV})</span>", unsafe_allow_html=True)
+        if CLOUD:
+            with st.popover("👤" if ss.auth else "로그인"):
+                account_box()
         if st.button("편집" if not ss.edit else "완료", key="edit_btn"):
             ss.edit = not ss.edit
             st.rerun()
@@ -396,6 +513,9 @@ if ss.view == "list":
                 st.rerun()
     if items:
         st.caption("현재가·등락률은 1분마다 새로 받아요. 국내·미국은 전일 종가 대비, 코인은 한국시간 오전 9시 기준.")
+    where = (f"서버에 저장 중 ({ss.auth['email']})" if ss.auth else
+             "이 기기에만 저장 중 · 로그인하면 다른 기기에서도 같은 목록" if CLOUD else "이 기기에만 저장 중")
+    st.caption(f"P1 ({REV}) · {where}")
     st.stop()
 
 # ================================================================ 화면 2: 종목 검색 (+)
