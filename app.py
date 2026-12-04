@@ -38,7 +38,7 @@ importlib.reload(mk)
 importlib.reload(cloud)
 build_html = chart_lwc.build_html
 
-REV = "r15"   # 수정할 때마다 r2, r3 … 로 올려서 반영 여부 확인
+REV = "r16"   # 수정할 때마다 r2, r3 … 로 올려서 반영 여부 확인
 
 st.set_page_config(page_title=f"P1-차트 ({REV})", page_icon="📈", layout="wide")
 
@@ -239,15 +239,22 @@ ss.setdefault("cloud_updated", "")
 
 
 def _cloud():
-    """Secrets에 Supabase 주소·키가 있으면 온라인 저장 사용"""
+    """Secrets에 Supabase 주소·키가 있으면 온라인 저장 사용. (객체, 안 될 때 이유)"""
     try:
-        url, key = st.secrets.get("SUPABASE_URL", ""), st.secrets.get("SUPABASE_KEY", "")
+        url = str(st.secrets.get("SUPABASE_URL", "")).strip()
+        key = str(st.secrets.get("SUPABASE_KEY", "")).strip()
     except Exception:
-        return None
-    return cloud.Cloud(url, key) if url and key else None
+        return None, "Streamlit Secrets가 아직 비어 있어요."
+    if not url and not key:
+        return None, "Secrets에 SUPABASE_URL과 SUPABASE_KEY가 없어요."
+    if not url.startswith("https://"):
+        return None, "SUPABASE_URL이 없거나 https:// 로 시작하지 않아요."
+    if not key:
+        return None, "SUPABASE_KEY가 없어요."
+    return cloud.Cloud(url, key), ""
 
 
-CLOUD = _cloud()
+CLOUD, CLOUD_WHY = _cloud()
 
 
 def remember_login(sess):
@@ -410,6 +417,11 @@ if ss.get("exiting"):
 
 def account_box():
     """로그인 / 회원가입 / 로그아웃"""
+    if not CLOUD:
+        st.write("**온라인 저장이 아직 설정되지 않았어요.**")
+        st.caption(CLOUD_WHY + " share.streamlit.io → 내 앱 ⋮ → Settings → Secrets에 아래 두 줄을 넣고 Save 하세요.")
+        st.code('SUPABASE_URL = "https://xxxx.supabase.co"\nSUPABASE_KEY = "sb_publishable_..."', language="toml")
+        return
     if ss.auth:
         st.write(f"**{ss.auth['email']}**")
         st.caption("관심목록이 서버에 저장돼서 다른 기기에서 같은 계정으로 로그인하면 그대로 보여요.")
@@ -485,9 +497,8 @@ if ss.view == "list":
                 L["cur"] = 0
                 save_lists()
                 st.rerun()
-        if CLOUD:
-            with st.popover("👤" if ss.auth else "로그인"):
-                account_box()
+        with st.popover("👤" if ss.auth else "로그인"):
+            account_box()
         if st.button("편집" if not ss.edit else "완료", key="edit_btn"):
             ss.edit = not ss.edit
             st.rerun()
