@@ -38,9 +38,12 @@ importlib.reload(mk)
 importlib.reload(cloud)
 build_html = chart_lwc.build_html
 
-REV = "r19"   # 수정할 때마다 r2, r3 … 로 올려서 반영 여부 확인
+# 버전 표시: 버전 1 정리(2026-12-05) 이후 수정은 Ver1_r1, Ver1_r2 … 로 올림 (REV_N을 1씩)
+VERSION = "ver1"
+REV_N = 0                 # 0 = 버전 1 정리본 그대로
+REV = f"P1_{VERSION}" + (f" · Ver1_r{REV_N}" if REV_N else "")
 
-st.set_page_config(page_title=f"P1-차트 ({REV})", page_icon="📈", layout="wide")
+st.set_page_config(page_title=REV, page_icon="📈", layout="wide")
 
 UP, DOWN = "#e0323c", "#2f6fd6"          # 국내 관례: 상승 빨강, 하락 파랑
 MA_COLORS = {5: "#00a3a3", 10: "#9c27b0", 20: "#c8a200", 60: "#2e7d32", 112: "#ff5ca8", 120: "#6d4c41",
@@ -553,7 +556,7 @@ if ss.view == "list":
         st.caption("현재가·등락률은 1분마다 새로 받아요. 국내·미국은 전일 종가 대비, 코인은 한국시간 오전 9시 기준.")
     where = (f"서버에 저장 중 ({ss.auth['email']})" if ss.auth else
              "이 기기에만 저장 중 · 로그인하면 다른 기기에서도 같은 목록" if CLOUD else "이 기기에만 저장 중")
-    st.caption(f"P1 ({REV}) · {where}")
+    st.caption(f"{REV} · {where}")
     st.stop()
 
 # ================================================================ 화면 2: 종목 검색 (+)
@@ -621,7 +624,7 @@ with hrow("top_chart"):
     if st.button("←", key="back_chart", help="뒤로"):
         go(ss.prev_view if ss.prev_view != "chart" else "list")
         st.rerun()
-    st.markdown(f"<span style='color:gray;font-size:12px'>P1-차트 ({REV})</span>", unsafe_allow_html=True)
+    st.markdown(f"<span style='color:gray;font-size:12px'>{REV}</span>", unsafe_allow_html=True)
     on = in_list(it["m"], code)
     if st.button("★" if on else "☆", key="star_chart", help="관심목록에 추가/빼기"):
         toggle(it["m"], code, name, market, not on)
