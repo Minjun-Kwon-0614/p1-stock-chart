@@ -38,7 +38,7 @@ importlib.reload(mk)
 importlib.reload(cloud)
 build_html = chart_lwc.build_html
 
-REV = "r18"   # 수정할 때마다 r2, r3 … 로 올려서 반영 여부 확인
+REV = "r19"   # 수정할 때마다 r2, r3 … 로 올려서 반영 여부 확인
 
 st.set_page_config(page_title=f"P1-차트 ({REV})", page_icon="📈", layout="wide")
 
@@ -543,6 +543,12 @@ if ss.view == "list":
             elif ev["type"] == "open":
                 open_chart(it["m"], it["c"], it["n"], it.get("x", ""))
                 st.rerun()
+        if ev["type"] == "reorder":                    # 끌어서 순서 바꾸기
+            order = ev.get("order") or []
+            if sorted(order) == list(range(len(items))):
+                cur_list["items"] = [items[k] for k in order]
+                save_lists()
+                st.rerun()
     if items:
         st.caption("현재가·등락률은 1분마다 새로 받아요. 국내·미국은 전일 종가 대비, 코인은 한국시간 오전 9시 기준.")
     where = (f"서버에 저장 중 ({ss.auth['email']})" if ss.auth else
@@ -563,8 +569,12 @@ if ss.view == "search":
         smkt = st.segmented_control("시장", list(CODE_OF), default="한국 주식", selection_mode="single",
                                     key="search_mkt", label_visibility="collapsed") or "한국 주식"
         m = CODE_OF[smkt]
-        q = st.text_input("검색", key=f"q_{m}", placeholder="종목명이나 코드 (예: 삼성, 005930, AAPL, 비트)",
-                          label_visibility="collapsed").strip()
+        # 치는 대로 바로 검색되는 입력칸 + 검색 버튼 (Streamlit 기본 입력칸은 엔터·포커스 해제 때만 반영됨)
+        qev = p1ui(mode="searchbox", value=ss.get("search_q", ""), key="qbox", default=None,
+                   placeholder="종목명이나 코드 (예: 삼성, 005930, AAPL, 비트)")
+        if isinstance(qev, dict) and "q" in qev:
+            ss.search_q = str(qev["q"])
+        q = ss.get("search_q", "").strip()
     lst, ok = (load_listing() if m == "KR" else load_us_listing() if m == "US" else load_coin_listing())
     if q:
         ql = q.lower()

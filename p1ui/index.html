@@ -21,6 +21,21 @@
   .btn.on { color: #f5b301; }
   .btn.del { font-size: 18px; color: #e0323c; }
   .empty { padding: 28px 8px; text-align: center; color: #8a9097; font-size: 14px; line-height: 1.6; }
+  /* 편집 모드: 끌어서 순서 바꾸기 */
+  .row.edit { background: #fff; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+  .grip { flex: none; width: 34px; height: 40px; display: flex; align-items: center; justify-content: center;
+    color: #9aa0a6; font-size: 20px; touch-action: none; cursor: grab; }
+  .row.dragging { position: relative; z-index: 5; background: #fff; box-shadow: 0 6px 18px rgba(0,0,0,.18);
+    border-radius: 8px; transition: none; }
+  .row.shift { transition: transform .15s ease; }
+  .hint { font-size: 12px; color: #8a9097; padding: 6px 6px 2px; }
+  /* 검색칸 */
+  .sbox { display: flex; gap: 6px; align-items: center; padding: 2px 1px; }
+  .sbox input { flex: 1; min-width: 0; height: 42px; font-size: 16px; padding: 0 12px; border: 1px solid #d0d5da;
+    border-radius: 10px; outline: none; background: #fff; color: #1f2328; }
+  .sbox input:focus { border-color: #e0323c; box-shadow: 0 0 0 2px rgba(224,50,60,.15); }
+  .sbox button { flex: none; height: 42px; padding: 0 14px; font-size: 15px; border: 0; border-radius: 10px;
+    background: #e0323c; color: #fff; font-weight: 600; }
 </style>
 </head>
 <body>
@@ -97,20 +112,94 @@ function fmtChg(q) {
   return { t: (v > 0 ? "+" : "") + v.toFixed(2) + "%", c: v > 0 ? "u" : v < 0 ? "d" : "z" };
 }
 
+// 편집 모드 끌어서 놓기: ≡ 손잡이는 바로, 종목 줄은 길게(0.35초) 누르면 끌기 시작
+function enableDrag(root) {
+  if (root.__dragOn) return;          // 한 번만 연결 (다시 그릴 때마다 중복 방지)
+  root.__dragOn = true;
+  const rows = () => Array.from(root.querySelectorAll(".row"));
+  let drag = null, timer = null, start = null;
+
+  function begin(row, y) {
+    const list = rows(), rects = list.map(r => r.getBoundingClientRect());
+    drag = { row, from: list.indexOf(row), to: list.indexOf(row), y0: y, list, rects, h: rects[0].height };
+    row.classList.add("dragging");
+    list.forEach(r => { if (r !== row) r.classList.add("shift"); });
+    if (navigator.vibrate) { try { navigator.vibrate(15); } catch (e) {} }
+  }
+  function move(y) {
+    const d = drag, dy = y - d.y0;
+    d.row.style.transform = "translateY(" + dy + "px)";
+    const mid = d.rects[d.from].top + d.h / 2 + dy;
+    let to = 0;
+    d.rects.forEach((r, i) => { if (mid > r.top + r.height / 2) to = i; });
+    if (mid < d.rects[0].top + d.h / 2) to = 0;
+    d.to = to;
+    d.list.forEach((r, i) => {
+      if (r === d.row) return;
+      let shift = 0;
+      if (d.from < to && i > d.from && i <= to) shift = -d.h;
+      if (d.from > to && i < d.from && i >= to) shift = d.h;
+      r.style.transform = shift ? "translateY(" + shift + "px)" : "";
+    });
+  }
+  function end() {
+    clearTimeout(timer); timer = null; start = null;
+    if (!drag) return;
+    const d = drag; drag = null;
+    d.list.forEach(r => { r.style.transform = ""; r.classList.remove("dragging", "shift"); });
+    if (d.to !== d.from) {
+      const parent = d.row.parentNode, list = d.list.slice();            // 화면에서 먼저 바꿔 두기
+      list.splice(d.to, 0, list.splice(d.from, 1)[0]);
+      list.forEach(r => parent.appendChild(r));
+      // 원래 목록 기준 번호(data-i)로 새 순서를 보냄 → 연달아 끌어도 어긋나지 않음
+      value({ type: "reorder", order: list.map(r => Number(r.dataset.i)) });
+    }
+  }
+  root.addEventListener("touchstart", e => {
+    if (!args.edit || e.target.closest("[data-del]")) return;
+    const row = e.target.closest(".row"); if (!row) return;
+    const y = e.touches[0].clientY;
+    if (e.target.closest(".grip")) { e.preventDefault(); begin(row, y); return; }
+    start = { x: e.touches[0].clientX, y };
+    timer = setTimeout(() => { begin(row, y); }, 350);
+  }, { passive: false });
+  root.addEventListener("touchmove", e => {
+    const t = e.touches[0];
+    if (drag) { e.preventDefault(); move(t.clientY); return; }
+    if (start && (Math.abs(t.clientY - start.y) > 8 || Math.abs(t.clientX - start.x) > 8)) { clearTimeout(timer); start = null; }
+  }, { passive: false });
+  root.addEventListener("touchend", end);
+  root.addEventListener("touchcancel", end);
+  // 마우스(PC)
+  root.addEventListener("mousedown", e => {
+    if (!args.edit || e.target.closest("[data-del]")) return;
+    const row = e.target.closest(".row"); if (!row) return;
+    const y = e.clientY;
+    if (e.target.closest(".grip")) { e.preventDefault(); begin(row, y); }
+    else timer = setTimeout(() => begin(row, y), 350);
+  });
+  window.addEventListener("mousemove", e => { if (drag) move(e.clientY); });
+  window.addEventListener("mouseup", end);
+}
+
 function renderList(a) {
   const items = a.items || [], quotes = a.quotes || {};
   const root = document.getElementById("root");
   if (!items.length) {
     root.innerHTML = '<div class="empty">' + esc(a.empty || "목록이 비어 있어요.") + "</div>";
   } else {
-    root.innerHTML = items.map((it, i) => {
+    root.innerHTML = (a.edit ? '<div class="hint">≡를 끌거나 종목을 길게 누른 채 끌면 순서가 바뀌어요 · ✕ 삭제</div>' : "") +
+      items.map((it, i) => {
       const q = quotes[it.k] || null, ch = fmtChg(q);
       const right = a.edit
         ? '<button class="btn del" data-del="' + i + '" aria-label="삭제">✕</button>'
         : '<div class="px"><b>' + esc(fmtPrice(q) || "…") + '</b><span class="' + ch.c + '">' + esc(ch.t) + "</span></div>";
-      return '<div class="row" data-i="' + i + '"><div class="nm"><b>' + esc(it.n) + "</b><span>" +
+      return '<div class="row' + (a.edit ? " edit" : "") + '" data-i="' + i + '">' +
+        (a.edit ? '<div class="grip" aria-label="끌어서 순서 바꾸기">≡</div>' : "") +
+        '<div class="nm"><b>' + esc(it.n) + "</b><span>" +
         esc(it.c) + " · " + esc(it.label || "") + "</span></div>" + right + "</div>";
     }).join("");
+    if (a.edit) enableDrag(root);
   }
   root.onclick = function (e) {
     const del = e.target.closest("[data-del]");
@@ -148,16 +237,36 @@ function renderResults(a) {
   height(document.body.scrollHeight + 2);
 }
 
+// ---------------------------------------------------------------- searchbox (치는 대로 바로 검색)
+let sboxBuilt = false, sboxTimer = null;
+function renderSearchBox(a) {
+  const root = document.getElementById("root");
+  if (!sboxBuilt) {
+    sboxBuilt = true;
+    root.innerHTML = '<form class="sbox"><input type="search" enterkeyhint="search" autocomplete="off" autocorrect="off" ' +
+      'autocapitalize="off" spellcheck="false"><button type="submit">검색</button></form>';
+    const form = root.querySelector("form"), inp = root.querySelector("input");
+    inp.value = a.value || "";
+    const sendQ = () => value({ type: "q", q: inp.value });
+    inp.addEventListener("input", () => { clearTimeout(sboxTimer); sboxTimer = setTimeout(sendQ, 250); });
+    form.addEventListener("submit", e => { e.preventDefault(); clearTimeout(sboxTimer); sendQ(); inp.blur(); });
+  }
+  const inp = root.querySelector("input");
+  inp.placeholder = a.placeholder || "";
+  height(root.scrollHeight + 4);
+}
+
 // ---------------------------------------------------------------- Streamlit 연결
 window.addEventListener("message", function (event) {
   if (!event.data || event.data.type !== "streamlit:render") return;
   args = event.data.args || {};
   if (args.mode === "bridge") renderBridge(args);
   else if (args.mode === "results") renderResults(args);
+  else if (args.mode === "searchbox") renderSearchBox(args);
   else renderList(args);
 });
 window.addEventListener("load", function () { send("streamlit:componentReady", { apiVersion: 1 }); });
-window.addEventListener("resize", function () { if (args.mode && args.mode !== "bridge") height(document.body.scrollHeight + 2); });
+window.addEventListener("resize", function () { if (args.mode && args.mode !== "bridge" && args.mode !== "searchbox") height(document.body.scrollHeight + 2); });
 </script>
 </body>
 </html>
