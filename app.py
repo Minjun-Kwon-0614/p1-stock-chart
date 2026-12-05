@@ -40,7 +40,7 @@ build_html = chart_lwc.build_html
 
 # 버전 표시: 버전 1 정리(2026-12-05) 이후 수정은 P1_ver1_r1, P1_ver1_r2 … 로 올림 (REV_N을 1씩)
 VERSION = "ver1"
-REV_N = 2                 # 0 = 버전 1 정리본, 이후 업데이트마다 +1
+REV_N = 3                 # 0 = 버전 1 정리본, 이후 업데이트마다 +1
 REV = f"P1_{VERSION}" + (f"_r{REV_N}" if REV_N else "")      # 예: P1_ver1_r2
 
 st.set_page_config(page_title=REV, page_icon="📈", layout="wide")
@@ -345,7 +345,7 @@ if bridge and bridge.get("back", 0) > ss.back_seen:       # 휴대폰·브라우
     ss.back_seen = bridge["back"]
     if ss.view == "chart":
         go(ss.prev_view if ss.prev_view != "chart" else "list")
-    elif ss.view in ("search", "screen"):        # 검색 화면·조건검색 탭 → 관심종목
+    elif ss.view in ("search", "screen", "sim"):  # 종목 추가·종목검색·시뮬레이션 → 관심종목
         go("list")
     else:
         ss.ask_exit = True
@@ -403,10 +403,11 @@ header[data-testid="stHeader"] { display: none; }
 [data-testid="stLayoutWrapper"]:has(> .st-key-top_list),
 [data-testid="stLayoutWrapper"]:has(> .st-key-top_search),
 [data-testid="stLayoutWrapper"]:has(> .st-key-top_screen),
+[data-testid="stLayoutWrapper"]:has(> .st-key-top_sim),
 [data-testid="stLayoutWrapper"]:has(> .st-key-top_chart) {
   position: sticky; top: 0; z-index: 1000; background: #ffffff;
 }
-.st-key-top_list, .st-key-top_search, .st-key-top_screen, .st-key-top_chart {
+.st-key-top_list, .st-key-top_search, .st-key-top_screen, .st-key-top_sim, .st-key-top_chart {
   background: #ffffff; padding: 6px 0 8px; border-bottom: 1px solid #eceef0;
 }
 /* 아래 탭 바: 화면 맨 아래에 고정 */
@@ -417,7 +418,8 @@ header[data-testid="stHeader"] { display: none; }
 }
 .st-key-tabbar { gap: 4px !important; max-width: 720px; margin: 0 auto; }
 .st-key-tabbar > div { flex: 1 1 0 !important; min-width: 0; }
-.st-key-tabbar button { width: 100%; border: 0 !important; background: transparent !important;
+.st-key-tabbar button p { font-size: 12.5px !important; white-space: nowrap; }
+.st-key-tabbar button { width: 100%; border: 0 !important; background: transparent !important; padding: 0 2px !important;
   min-height: 50px; color: #8a9097 !important; font-weight: 600; box-shadow: none !important; }
 [data-testid="stMainBlockContainer"]:has(.st-key-tabbar) { padding-bottom: 88px !important; }
 </style>""", unsafe_allow_html=True)
@@ -430,11 +432,11 @@ def wide_button(label, **kw):
         return st.button(label, use_container_width=True, **kw)
 
 
-TABS = [("list", "★ 관심종목"), ("screen", "🔍 조건검색")]
+TABS = [("list", "★ 관심종목"), ("screen", "🔍 종목검색"), ("sim", "📊 시뮬레이션")]
 
 
 def tab_bar():
-    """화면 맨 아래 고정 탭 (관심종목 · 조건검색). 차트·종목 추가 화면에서는 안 보임."""
+    """화면 맨 아래 고정 탭 (관심종목 · 종목검색 · 시뮬레이션 · 빈칸). 차트·종목 추가 화면에서는 안 보임."""
     active = ss.view
     st.markdown(f"<style>.st-key-tab_{active} button {{ color: #e0323c !important; }}</style>",
                 unsafe_allow_html=True)
@@ -592,15 +594,28 @@ if ss.view == "list":
     tab_bar()
     st.stop()
 
-# ================================================================ 화면 1-2: 조건검색 (탭)
+# ================================================================ 화면 1-2: 종목검색 (탭, 조건에 맞는 종목 찾기)
 if ss.view == "screen":
     with st.container(key="top_screen"):
         st.markdown(f"<div style='font-size:13px;font-weight:600;color:#555;margin:-2px 0 -6px'>{REV}</div>",
                     unsafe_allow_html=True)
-        st.markdown("#### 🔍 조건검색")
+        st.markdown("#### 🔍 종목검색")
     st.markdown(
         "<div style='text-align:center;color:#8a9097;padding:48px 12px;line-height:1.7'>"
         "아직 준비 중인 화면이에요.<br>여기서 조건을 고르면 맞는 종목과 일치율을 보여줄 거예요.</div>",
+        unsafe_allow_html=True)
+    tab_bar()
+    st.stop()
+
+# ================================================================ 화면 1-3: 시뮬레이션 (탭, 매매 기법 백테스트)
+if ss.view == "sim":
+    with st.container(key="top_sim"):
+        st.markdown(f"<div style='font-size:13px;font-weight:600;color:#555;margin:-2px 0 -6px'>{REV}</div>",
+                    unsafe_allow_html=True)
+        st.markdown("#### 📊 시뮬레이션")
+    st.markdown(
+        "<div style='text-align:center;color:#8a9097;padding:48px 12px;line-height:1.7'>"
+        "아직 준비 중인 화면이에요.<br>여기서 매매 기법을 정하면 과거 데이터로 결과를 확인할 거예요.</div>",
         unsafe_allow_html=True)
     tab_bar()
     st.stop()
