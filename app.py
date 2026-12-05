@@ -495,40 +495,43 @@ if ss.view == "list":
             ss.cloud_err = f"서버에서 불러오기 실패: {e}"
     if ss.get("cloud_err"):
         st.warning(ss.cloud_err)
-    with hrow("top_list"):
-        with st.popover(f"☰ {cur_list['name']}"):
-            st.caption("목록 선택")
-            for i, lst in enumerate(L["lists"]):
-                mark = "✓ " if i == L["cur"] else ""
-                if st.button(f"{mark}{lst['name']} ({len(lst['items'])})", key=f"sel_{i}"):
-                    L["cur"] = i
+    with st.container(key="top_list"):          # 프로젝트 이름 + ☰·＋ 줄을 함께 고정
+        st.markdown(f"<div style='font-size:13px;font-weight:600;color:#555;margin:-2px 0 -6px'>{REV}</div>",
+                    unsafe_allow_html=True)
+        with hrow():
+            with st.popover(f"☰ {cur_list['name']}"):
+                st.caption("목록 선택")
+                for i, lst in enumerate(L["lists"]):
+                    mark = "✓ " if i == L["cur"] else ""
+                    if st.button(f"{mark}{lst['name']} ({len(lst['items'])})", key=f"sel_{i}"):
+                        L["cur"] = i
+                        save_lists()
+                        st.rerun()
+                st.divider()
+                new_name = st.text_input("새 목록 이름", key="new_list_name", placeholder="예: 반도체")
+                if st.button("새 목록 만들기"):
+                    L["lists"].append({"name": (new_name or f"목록 {len(L['lists']) + 1}").strip()[:20], "items": []})
+                    L["cur"] = len(L["lists"]) - 1
                     save_lists()
                     st.rerun()
-            st.divider()
-            new_name = st.text_input("새 목록 이름", key="new_list_name", placeholder="예: 반도체")
-            if st.button("새 목록 만들기"):
-                L["lists"].append({"name": (new_name or f"목록 {len(L['lists']) + 1}").strip()[:20], "items": []})
-                L["cur"] = len(L["lists"]) - 1
-                save_lists()
+                ren = st.text_input("지금 목록 이름 바꾸기", key="ren_list_name", placeholder=cur_list["name"])
+                if st.button("이름 바꾸기") and ren.strip():
+                    cur_list["name"] = ren.strip()[:20]
+                    save_lists()
+                    st.rerun()
+                if len(L["lists"]) > 1 and st.button(f"‘{cur_list['name']}’ 목록 삭제"):
+                    L["lists"].pop(L["cur"])
+                    L["cur"] = 0
+                    save_lists()
+                    st.rerun()
+            with st.popover("👤" if ss.auth else "로그인"):
+                account_box()
+            if st.button("편집" if not ss.edit else "완료", key="edit_btn"):
+                ss.edit = not ss.edit
                 st.rerun()
-            ren = st.text_input("지금 목록 이름 바꾸기", key="ren_list_name", placeholder=cur_list["name"])
-            if st.button("이름 바꾸기") and ren.strip():
-                cur_list["name"] = ren.strip()[:20]
-                save_lists()
+            if st.button("＋", key="add_btn", help="종목 검색해서 추가"):
+                go("search")
                 st.rerun()
-            if len(L["lists"]) > 1 and st.button(f"‘{cur_list['name']}’ 목록 삭제"):
-                L["lists"].pop(L["cur"])
-                L["cur"] = 0
-                save_lists()
-                st.rerun()
-        with st.popover("👤" if ss.auth else "로그인"):
-            account_box()
-        if st.button("편집" if not ss.edit else "완료", key="edit_btn"):
-            ss.edit = not ss.edit
-            st.rerun()
-        if st.button("＋", key="add_btn", help="종목 검색해서 추가"):
-            go("search")
-            st.rerun()
 
     items = cur_list["items"]
     qs = load_quotes(tuple(item_key(it) for it in items)) if items else {}
