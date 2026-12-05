@@ -42,7 +42,7 @@ build_html = chart_lwc.build_html
 
 # 버전 표시: 버전 1 정리(2026-12-05) 이후 수정은 P1_ver1_r1, P1_ver1_r2 … 로 올림 (REV_N을 1씩)
 VERSION = "ver1"
-REV_N = 4                 # 0 = 버전 1 정리본, 이후 업데이트마다 +1
+REV_N = 5                 # 0 = 버전 1 정리본, 이후 업데이트마다 +1
 REV = f"P1_{VERSION}" + (f"_r{REV_N}" if REV_N else "")      # 예: P1_ver1_r2
 
 st.set_page_config(page_title=REV, page_icon="📈", layout="wide")
@@ -303,6 +303,14 @@ def save_lists():
             ss.cloud_err = f"서버 저장 실패: {e}"
 
 
+def strat_dirty() -> bool:
+    """기법 화면에서 설정을 바꾸고 아직 저장 안 했는지"""
+    sid = ss.get("strat_id")
+    d = ss.get("drafts", {}).get(sid)
+    saved = next((x for x in ss.get("lists", {}).get("strategies", []) if x["id"] == sid), None)
+    return bool(d and saved and json.dumps(d, sort_keys=True) != json.dumps(saved, sort_keys=True))
+
+
 def go(view: str):
     if view == "chart":
         ss.prev_view = ss.view if ss.view != "chart" else ss.prev_view
@@ -347,8 +355,11 @@ if bridge and bridge.get("back", 0) > ss.back_seen:       # 휴대폰·브라우
     ss.back_seen = bridge["back"]
     if ss.view == "chart":
         go(ss.prev_view if ss.prev_view != "chart" else "list")
-    elif ss.view == "strat":                      # 기법 화면 → 기법 목록
-        go("sim")
+    elif ss.view == "strat":                      # 기법 화면 → 기법 목록 (저장 안 한 내용 있으면 먼저 물어봄)
+        if strat_dirty():
+            ss.ask_save = True
+        else:
+            go("sim")
     elif ss.view in ("search", "screen", "sim"):  # 종목 추가·종목검색·시뮬레이션 → 관심종목
         go("list")
     else:
@@ -617,8 +628,16 @@ def strategies() -> list:
     return L.setdefault("strategies", [])
 
 
+def _clear_strat_widgets(sid: str):
+    """입력칸에 남은 값 지우기 (저장 안 하고 나갈 때, 다시 들어올 때 저장된 값으로 보이게)"""
+    for k in [k for k in ss.keys() if isinstance(k, str) and k.startswith(f"st_{sid}_")]:
+        del ss[k]
+
+
 def open_strategy(sid: str):
     ss.strat_id = sid
+    ss.setdefault("drafts", {}).pop(sid, None)       # 새로 들어올 때는 저장된 내용으로 시작
+    _clear_strat_widgets(sid)
     go("strat")
 
 
@@ -672,19 +691,50 @@ if ss.view == "sim":
 # ================================================================ 화면 4: 기법 하나 — 설정 · 실행
 if ss.view == "strat":
     S = strategies()
-    strat = next((x for x in S if x["id"] == ss.get("strat_id")), None)
-    if strat is None:
+    saved = next((x for x in S if x["id"] == ss.get("strat_id")), None)
+    if saved is None:
         go("sim")
         st.rerun()
-    sid = strat["id"]
+    sid = saved["id"]
     K = lambda name: f"st_{sid}_{name}"                      # 이 기법 전용 입력칸 이름
-    with st.container(key="top_strat"):
-        with hrow():
-            if st.button("←", key="back_strat", help="뒤로"):
-                go("sim")
-                st.rerun()
-            st.markdown(f"**{html.escape(strat['name'])}** <span style='color:gray;font-size:12px'>{REV}</span>",
-                        unsafe_allow_html=True)
+    # 설정은 '임시본(draft)'에서 고치고, 저장 버튼을 눌러야 저장본에 반영
+    drafts = ss.setdefault("drafts", {})
+    if sid not in drafts:
+        drafts[sid] = json.loads(json.dumps(saved))
+    strat = drafts[sid]
+
+    def do_save():
+        saved.clear()
+        saved.update(json.loads(json.dumps(strat)))
+        save_lists()
+
+    def leave(save: bool | None):
+        """save=True 저장하고 나감, False 저장 안 하고 나감"""
+        if save:
+            do_save()
+        else:
+            drafts.pop(sid, None)
+            _clear_strat_widgets(sid)
+        go("sim")
+
+    if ss.get("ask_save"):
+        ss.ask_save = False
+
+        @st.dialog("바꾼 설정을 저장할까요?")
+        def save_dialog():
+            st.write("저장하지 않으면 이번에 바꾼 설정은 사라져요.")
+            with hrow():
+                if st.button("저장", type="primary", key="dlg_save"):
+                    leave(True)
+                    st.rerun()
+                if st.button("저장 안 함", key="dlg_nosave"):
+                    leave(False)
+                    st.rerun()
+                if st.button("취소", key="dlg_cancel"):
+                    st.rerun()
+        save_dialog()
+
+    dirty_box = st.container(key="top_strat")
     before = json.dumps(strat, sort_keys=True, ensure_ascii=False)
     BLOCK_TYPES = list(bt.BLOCKS)
 
@@ -717,7 +767,6 @@ if ss.view == "strat":
             if t:
                 strat[side]["conds"].append(bt.new_cond(t))
                 ss[K(f"{side}_add")] = None
-                save_lists()                              # 콜백은 화면 그리기 전에 실행돼서 여기서 저장
                 ss.get("sim_results", {}).pop(sid, None)
 
         st.selectbox("조건 추가", BLOCK_TYPES, index=None, placeholder="＋ 조건 추가…", key=K(f"{side}_add"),
@@ -757,10 +806,23 @@ if ss.view == "strat":
                                                   format="%.2f", key=K("slip")))
         st.caption("세금 기본값 0.20%는 예시예요. 시장·연도마다 다르니 맞는 값으로 바꿔 쓰세요. 코인·미국 주식은 0으로 두면 돼요.")
 
-    if json.dumps(strat, sort_keys=True, ensure_ascii=False) != before:     # 바뀐 내용 바로 저장
-        save_lists()
+    if json.dumps(strat, sort_keys=True, ensure_ascii=False) != before:     # 설정이 바뀌면 이전 결과는 지움
         ss.get("sim_results", {}).pop(sid, None)
-        st.rerun()
+    dirty = json.dumps(strat, sort_keys=True) != json.dumps(saved, sort_keys=True)
+    with dirty_box:                                   # 맨 위 고정 줄: ← · 이름 · 저장 상태 · 저장
+        with hrow():
+            if st.button("←", key="back_strat", help="뒤로"):
+                if dirty:
+                    ss.ask_save = True
+                else:
+                    go("sim")
+                st.rerun()
+            st.markdown(f"**{html.escape(strat['name'])}** <span style='color:gray;font-size:12px'>{REV}</span>"
+                        + ("<br><span style='color:#e0323c;font-size:12px'>● 저장 안 된 변경 있음</span>" if dirty else
+                           "<br><span style='color:#8a9097;font-size:12px'>저장됨</span>"), unsafe_allow_html=True)
+            if st.button("저장", key="save_strat", type="primary" if dirty else "secondary", disabled=not dirty):
+                do_save()
+                st.rerun()
 
     with tab_run:
         pool, seen = [], set()
@@ -853,7 +915,14 @@ if ss.view == "strat":
                 tt["수익률"] = (tt["수익률"] * 100).round(2)
                 tt = tt.rename(columns={"수익률": "수익률(%)"}).iloc[::-1]
                 st.markdown("**거래 내역** <span style='color:gray;font-size:12px'>최근 거래가 위</span>", unsafe_allow_html=True)
-                st.dataframe(tt, hide_index=True, height=min(38 + 35 * len(tt), 360))
+                pdig = 2 if r["target"]["m"] == "US" or float(tt["매수가"].median()) < 1000 else 0
+                tint = lambda v: f"color: {UP}; font-weight: 600" if v > 0 else (f"color: {DOWN}; font-weight: 600" if v < 0 else "")
+                try:                                       # 수익률 글자색: 이익 빨강, 손실 파랑
+                    sty = tt.style.map(tint, subset=["수익률(%)"])
+                except AttributeError:                     # 예전 pandas
+                    sty = tt.style.applymap(tint, subset=["수익률(%)"])
+                sty = sty.format({"매수가": f"{{:,.{pdig}f}}", "매도가": f"{{:,.{pdig}f}}", "수익률(%)": "{:+.2f}"})
+                st.dataframe(sty, hide_index=True, height=min(38 + 35 * len(tt), 360))
             else:
                 st.info("이 기간에는 매수 조건이 맞은 날이 없었어요. 조건이나 기간을 바꿔 보세요.")
             st.caption("과거 결과는 미래 수익을 보장하지 않아요. 숫자를 여러 번 바꿔 가장 좋은 결과를 고르면 과거에만 맞는 "
