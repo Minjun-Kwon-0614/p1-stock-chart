@@ -38,7 +38,7 @@ importlib.reload(mk)
 importlib.reload(cloud)
 build_html = chart_lwc.build_html
 
-REV = "r16"   # 수정할 때마다 r2, r3 … 로 올려서 반영 여부 확인
+REV = "r17"   # 수정할 때마다 r2, r3 … 로 올려서 반영 여부 확인
 
 st.set_page_config(page_title=f"P1-차트 ({REV})", page_icon="📈", layout="wide")
 
@@ -379,12 +379,27 @@ def load_quotes(keys: tuple):
     return mk.quotes([tuple(k.split(":", 1)) for k in keys])
 
 
-def hrow():
-    """가로 한 줄 컨테이너 (폰에서도 줄바꿈 안 됨). 예전 Streamlit이면 일반 컨테이너."""
+def hrow(key: str | None = None):
+    """가로 한 줄 컨테이너 (폰에서도 줄바꿈 안 됨). key를 주면 CSS로 위치 고정 가능. 예전 Streamlit이면 일반 컨테이너."""
     try:
-        return st.container(horizontal=True, vertical_alignment="center", horizontal_alignment="distribute")
+        return st.container(horizontal=True, vertical_alignment="center", horizontal_alignment="distribute", key=key)
     except TypeError:
-        return st.container()
+        try:
+            return st.container(key=key)
+        except TypeError:
+            return st.container()
+
+
+# 화면 맨 위 줄(← · 제목 · ☆ / ☰ · ＋)을 틀고정: 아래로 스크롤해도 그 자리에 남음.
+# Streamlit 기본 상단 막대는 숨기고 그 자리를 고정 줄이 씀.
+st.markdown("""<style>
+header[data-testid="stHeader"] { display: none; }
+[data-testid="stMainBlockContainer"], .block-container { padding-top: 0.5rem !important; }
+.st-key-top_list, .st-key-top_search, .st-key-top_chart {
+  position: sticky; top: 0; z-index: 1000; background: #ffffff;
+  padding: 6px 0 6px; margin-top: -2px; border-bottom: 1px solid #eceef0;
+}
+</style>""", unsafe_allow_html=True)
 
 
 def wide_button(label, **kw):
@@ -471,7 +486,7 @@ if ss.view == "list":
             ss.cloud_err = f"서버에서 불러오기 실패: {e}"
     if ss.get("cloud_err"):
         st.warning(ss.cloud_err)
-    with hrow():
+    with hrow("top_list"):
         with st.popover(f"☰ {cur_list['name']}"):
             st.caption("목록 선택")
             for i, lst in enumerate(L["lists"]):
@@ -531,7 +546,7 @@ if ss.view == "list":
 
 # ================================================================ 화면 2: 종목 검색 (+)
 if ss.view == "search":
-    with hrow():
+    with hrow("top_search"):
         if st.button("←", key="back_search", help="뒤로"):
             go("list")
             st.rerun()
@@ -584,7 +599,7 @@ if "item" not in ss:
 it = ss.item
 mkt, code, name = MKT_OF[it["m"]], it["c"], it["n"]
 market = it.get("x") or ("KOSPI" if it["m"] == "KR" else "")
-with hrow():
+with hrow("top_chart"):
     if st.button("←", key="back_chart", help="뒤로"):
         go(ss.prev_view if ss.prev_view != "chart" else "list")
         st.rerun()
