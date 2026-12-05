@@ -38,10 +38,10 @@ importlib.reload(mk)
 importlib.reload(cloud)
 build_html = chart_lwc.build_html
 
-# 버전 표시: 버전 1 정리(2026-12-05) 이후 수정은 Ver1_r1, Ver1_r2 … 로 올림 (REV_N을 1씩)
+# 버전 표시: 버전 1 정리(2026-12-05) 이후 수정은 P1_ver1_r1, P1_ver1_r2 … 로 올림 (REV_N을 1씩)
 VERSION = "ver1"
-REV_N = 1                 # 0 = 버전 1 정리본, 이후 업데이트마다 +1
-REV = f"P1_{VERSION}" + (f" · Ver1_r{REV_N}" if REV_N else "")
+REV_N = 2                 # 0 = 버전 1 정리본, 이후 업데이트마다 +1
+REV = f"P1_{VERSION}" + (f"_r{REV_N}" if REV_N else "")      # 예: P1_ver1_r2
 
 st.set_page_config(page_title=REV, page_icon="📈", layout="wide")
 
@@ -443,6 +443,8 @@ def tab_bar():
             if st.button(label, key=f"tab_{v}") and v != ss.view:
                 go(v)
                 st.rerun()
+        # 맨 오른쪽 칸은 비워 둠: Streamlit Cloud가 오른쪽 아래에 띄우는 왕관·프로필 아이콘 자리
+        st.markdown("<div class='tab-spacer'></div>", unsafe_allow_html=True)
 
 
 # ---- 종료 확인 창
