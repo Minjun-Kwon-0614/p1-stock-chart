@@ -26,6 +26,7 @@ from plotly.subplots import make_subplots
 
 import importlib
 
+import backtest as bt
 import chart_lwc
 import cloud
 import indicators as ind
@@ -36,11 +37,12 @@ importlib.reload(ind)
 importlib.reload(chart_lwc)
 importlib.reload(mk)
 importlib.reload(cloud)
+importlib.reload(bt)
 build_html = chart_lwc.build_html
 
 # 버전 표시: 버전 1 정리(2026-12-05) 이후 수정은 P1_ver1_r1, P1_ver1_r2 … 로 올림 (REV_N을 1씩)
 VERSION = "ver1"
-REV_N = 3                 # 0 = 버전 1 정리본, 이후 업데이트마다 +1
+REV_N = 4                 # 0 = 버전 1 정리본, 이후 업데이트마다 +1
 REV = f"P1_{VERSION}" + (f"_r{REV_N}" if REV_N else "")      # 예: P1_ver1_r2
 
 st.set_page_config(page_title=REV, page_icon="📈", layout="wide")
@@ -345,6 +347,8 @@ if bridge and bridge.get("back", 0) > ss.back_seen:       # 휴대폰·브라우
     ss.back_seen = bridge["back"]
     if ss.view == "chart":
         go(ss.prev_view if ss.prev_view != "chart" else "list")
+    elif ss.view == "strat":                      # 기법 화면 → 기법 목록
+        go("sim")
     elif ss.view in ("search", "screen", "sim"):  # 종목 추가·종목검색·시뮬레이션 → 관심종목
         go("list")
     else:
@@ -404,10 +408,11 @@ header[data-testid="stHeader"] { display: none; }
 [data-testid="stLayoutWrapper"]:has(> .st-key-top_search),
 [data-testid="stLayoutWrapper"]:has(> .st-key-top_screen),
 [data-testid="stLayoutWrapper"]:has(> .st-key-top_sim),
+[data-testid="stLayoutWrapper"]:has(> .st-key-top_strat),
 [data-testid="stLayoutWrapper"]:has(> .st-key-top_chart) {
   position: sticky; top: 0; z-index: 1000; background: #ffffff;
 }
-.st-key-top_list, .st-key-top_search, .st-key-top_screen, .st-key-top_sim, .st-key-top_chart {
+.st-key-top_list, .st-key-top_search, .st-key-top_screen, .st-key-top_sim, .st-key-top_strat, .st-key-top_chart {
   background: #ffffff; padding: 6px 0 8px; border-bottom: 1px solid #eceef0;
 }
 /* 아래 탭 바: 화면 맨 아래에 고정 */
@@ -607,17 +612,252 @@ if ss.view == "screen":
     tab_bar()
     st.stop()
 
-# ================================================================ 화면 1-3: 시뮬레이션 (탭, 매매 기법 백테스트)
+# ================================================================ 화면 1-3: 시뮬레이션 (탭) — 내 기법 목록
+def strategies() -> list:
+    return L.setdefault("strategies", [])
+
+
+def open_strategy(sid: str):
+    ss.strat_id = sid
+    go("strat")
+
+
 if ss.view == "sim":
+    S = strategies()
     with st.container(key="top_sim"):
         st.markdown(f"<div style='font-size:13px;font-weight:600;color:#555;margin:-2px 0 -6px'>{REV}</div>",
                     unsafe_allow_html=True)
-        st.markdown("#### 📊 시뮬레이션")
-    st.markdown(
-        "<div style='text-align:center;color:#8a9097;padding:48px 12px;line-height:1.7'>"
-        "아직 준비 중인 화면이에요.<br>여기서 매매 기법을 정하면 과거 데이터로 결과를 확인할 거예요.</div>",
-        unsafe_allow_html=True)
+        with hrow():
+            st.markdown("**📊 시뮬레이션** <span style='color:gray;font-size:13px'>내 기법</span>", unsafe_allow_html=True)
+            if S and st.button("편집" if not ss.edit else "완료", key="sedit_btn"):
+                ss.edit = not ss.edit
+                st.rerun()
+            if st.button("＋", key="sadd_btn", help="새 기법 만들기"):
+                s_new = bt.new_strategy(len(S) + 1)
+                S.append(s_new)
+                save_lists()
+                open_strategy(s_new["id"])
+                st.rerun()
+    res_all = ss.setdefault("sim_results", {})
+    rows = []
+    for s_ in S:
+        r = res_all.get(s_["id"])
+        rt, rs, rc = ("", "", "")
+        if r:
+            v = r["stats"]["총수익률"]
+            rt, rs, rc = f"{v * 100:+.1f}%", r["label"], ("u" if v > 0 else "d" if v < 0 else "z")
+        rows.append({"k": s_["id"], "n": s_["name"], "c": "", "sub": bt.summary(s_), "rt": rt, "rs": rs, "rc": rc})
+    ev = p1ui(mode="list", items=rows, quotes={}, edit=ss.edit, key="slist", default=None,
+              empty="오른쪽 위 ＋를 눌러 첫 기법을 만들어 보세요. 매수·매도 조건과 손절·익절을 정하고 과거 데이터로 돌려볼 수 있어요.")
+    if new_event(ev):
+        i = ev.get("i", -1)
+        if ev["type"] == "reorder":
+            order = ev.get("order") or []
+            if sorted(order) == list(range(len(S))):
+                L["strategies"] = [S[k] for k in order]
+                save_lists()
+                st.rerun()
+        elif 0 <= i < len(S):
+            if ev["type"] == "remove":
+                S.pop(i)
+                save_lists()
+                st.rerun()
+            elif ev["type"] == "open":
+                open_strategy(S[i]["id"])
+                st.rerun()
+    st.caption("기법을 누르면 조건을 정하고 실행할 수 있어요. 오른쪽 숫자는 이번에 마지막으로 돌린 결과예요.")
     tab_bar()
+    st.stop()
+
+# ================================================================ 화면 4: 기법 하나 — 설정 · 실행
+if ss.view == "strat":
+    S = strategies()
+    strat = next((x for x in S if x["id"] == ss.get("strat_id")), None)
+    if strat is None:
+        go("sim")
+        st.rerun()
+    sid = strat["id"]
+    K = lambda name: f"st_{sid}_{name}"                      # 이 기법 전용 입력칸 이름
+    with st.container(key="top_strat"):
+        with hrow():
+            if st.button("←", key="back_strat", help="뒤로"):
+                go("sim")
+                st.rerun()
+            st.markdown(f"**{html.escape(strat['name'])}** <span style='color:gray;font-size:12px'>{REV}</span>",
+                        unsafe_allow_html=True)
+    before = json.dumps(strat, sort_keys=True, ensure_ascii=False)
+    BLOCK_TYPES = list(bt.BLOCKS)
+
+    def cond_editor(side: str, title: str, logic_default: str):
+        grp = strat[side]
+        st.markdown(f"**{title}**")
+        lg = st.segmented_control(f"{title} 묶는 방법", ["모두 만족", "하나라도"], key=K(f"{side}_logic"),
+                                  default="모두 만족" if grp.get("logic", logic_default) == "and" else "하나라도",
+                                  label_visibility="collapsed")
+        grp["logic"] = "and" if (lg or "모두 만족") == "모두 만족" else "or"
+        for c in list(grp["conds"]):
+            name, params, _ = bt.BLOCKS[c["type"]]
+            with st.container(border=True, key=K(f"c_{c['id']}")):
+                with hrow():
+                    st.markdown(f"<span style='font-size:14px'>{html.escape(bt.describe(c))}</span>", unsafe_allow_html=True)
+                    if st.button("✕", key=K(f"del_{c['id']}"), help="이 조건 빼기"):
+                        grp["conds"] = [x for x in grp["conds"] if x["id"] != c["id"]]
+                        continue
+                if params:
+                    with hrow():
+                        for p, lab, d, lo, hi, step in params:
+                            isint = float(step).is_integer()
+                            v = st.number_input(lab, min_value=lo, max_value=hi, step=step,
+                                                value=int(c.get(p, d)) if isint else float(c.get(p, d)),
+                                                key=K(f"{c['id']}_{p}"))
+                            c[p] = int(v) if isint else float(v)
+
+        def _add(side=side):
+            t = ss.get(K(f"{side}_add"))
+            if t:
+                strat[side]["conds"].append(bt.new_cond(t))
+                ss[K(f"{side}_add")] = None
+                save_lists()                              # 콜백은 화면 그리기 전에 실행돼서 여기서 저장
+                ss.get("sim_results", {}).pop(sid, None)
+
+        st.selectbox("조건 추가", BLOCK_TYPES, index=None, placeholder="＋ 조건 추가…", key=K(f"{side}_add"),
+                     format_func=lambda t: bt.BLOCKS[t][0], on_change=_add, label_visibility="collapsed")
+
+    tab_set, tab_run = st.tabs(["⚙️ 설정", "▶ 실행"])
+    with tab_set:
+        strat["name"] = (st.text_input("기법 이름", value=strat["name"], key=K("name")).strip() or strat["name"])[:30]
+        cond_editor("buy", "언제 사나 (매수 조건)", "and")
+        st.caption("그날 종가 기준으로 조건이 맞으면 다음 거래일에 사요.")
+        cond_editor("sell", "언제 파나 (매도 조건)", "or")
+        st.caption("보유 중 조건이 맞으면 다음 거래일에 팔아요. 매도 조건이 없으면 안전장치로만 팔아요.")
+        st.markdown("**안전장치** <span style='color:gray;font-size:12px'>0이면 사용 안 함</span>", unsafe_allow_html=True)
+        with hrow():
+            strat["stop"] = float(st.number_input("손절 (−%)", 0.0, 90.0, float(strat.get("stop", 0)), 0.5, key=K("stop")))
+            strat["take"] = float(st.number_input("익절 (+%)", 0.0, 1000.0, float(strat.get("take", 0)), 0.5, key=K("take")))
+            strat["max_hold"] = int(st.number_input("최대 보유(거래일)", 0, 2000, int(strat.get("max_hold", 0)), 1, key=K("hold")))
+        st.markdown("**매매 설정**")
+        fill = st.segmented_control("체결 시점", ["다음날 시가", "다음날 종가"], key=K("fill"),
+                                    default="다음날 시가" if strat.get("fill", "next_open") == "next_open" else "다음날 종가")
+        strat["fill"] = "next_close" if fill == "다음날 종가" else "next_open"
+        with hrow():
+            strat["capital"] = int(st.number_input("시작 금액(원·달러)", 1, 10**12, int(strat.get("capital", 10_000_000)),
+                                                   1_000_000, key=K("cap")))
+            mode = st.segmented_control("1회 매수", ["전액", "정해진 금액"], key=K("size"),
+                                        default="전액" if strat.get("size_mode", "all") == "all" else "정해진 금액")
+            strat["size_mode"] = "amount" if mode == "정해진 금액" else "all"
+        if strat["size_mode"] == "amount":
+            strat["size_amount"] = int(st.number_input("1회 매수 금액", 1, 10**12, int(strat.get("size_amount", 1_000_000)),
+                                                       100_000, key=K("amt")))
+        with hrow():
+            strat["fee"] = float(st.number_input("수수료(%·편도)", 0.0, 5.0, float(strat.get("fee", 0.015)), 0.005,
+                                                 format="%.3f", key=K("fee")))
+            strat["tax"] = float(st.number_input("세금(%·매도)", 0.0, 5.0, float(strat.get("tax", 0.2)), 0.01,
+                                                 format="%.2f", key=K("tax")))
+            strat["slip"] = float(st.number_input("슬리피지(%)", 0.0, 5.0, float(strat.get("slip", 0.05)), 0.01,
+                                                  format="%.2f", key=K("slip")))
+        st.caption("세금 기본값 0.20%는 예시예요. 시장·연도마다 다르니 맞는 값으로 바꿔 쓰세요. 코인·미국 주식은 0으로 두면 돼요.")
+
+    if json.dumps(strat, sort_keys=True, ensure_ascii=False) != before:     # 바뀐 내용 바로 저장
+        save_lists()
+        ss.get("sim_results", {}).pop(sid, None)
+        st.rerun()
+
+    with tab_run:
+        pool, seen = [], set()
+        for lst_ in L["lists"]:
+            for it_ in lst_["items"]:
+                if item_key(it_) not in seen:
+                    seen.add(item_key(it_))
+                    pool.append(it_)
+        labels = [f"{it_['n']} ({it_['c']}) · {MKT_OF[it_['m']]}" for it_ in pool] + ["직접 입력"]
+        pick = st.selectbox("종목", range(len(labels)), format_func=lambda i: labels[i], key=K("run_pick"))
+        if pick == len(pool):
+            mm = st.segmented_control("시장", list(CODE_OF), default="한국 주식", key=K("run_mkt")) or "한국 주식"
+            cc = st.text_input("종목코드 / 티커 / 코인", key=K("run_code"), placeholder="예: 005930, AAPL, BTC").strip().upper()
+            target = {"m": CODE_OF[mm], "c": cc, "n": cc, "x": ""} if cc else None
+        else:
+            target = pool[pick]
+        per = st.segmented_control("기간", ["1년", "3년", "5년", "10년", "전체"], default="5년", key=K("run_per")) or "5년"
+        go_run = st.button("▶ 실행", type="primary", key=K("run_go"), disabled=target is None)
+        if go_run and target:
+            m_, c_ = target["m"], target["c"]
+            with st.spinner("과거 데이터로 계산 중…"):
+                if m_ == "KR":
+                    raw_, src_, _ = load_prices(c_, target.get("x") or "KOSPI", "1990-01-01")
+                elif m_ == "US":
+                    raw_, src_, _ = load_us(c_, "1990-01-01")
+                else:
+                    raw_, src_, _ = load_coin(c_, "1990-01-01")
+            if raw_.empty:
+                st.error(f"{target['n']} 데이터를 불러오지 못했어요.")
+            else:
+                yrs = {"1년": 1, "3년": 3, "5년": 5, "10년": 10}.get(per)
+                start_ = raw_.index[-1] - pd.DateOffset(years=yrs) if yrs else raw_.index[0]
+                try:
+                    r = bt.run(raw_, strat, start=start_, fractional=(m_ == "COIN"))
+                    r["label"] = f"{target['n']} · {per}"
+                    r["target"], r["src"], r["per"] = target, src_, per
+                    ss.setdefault("sim_results", {})[sid] = r
+                    ss.setdefault("sim_raw", {})[sid] = raw_
+                except Exception as e:
+                    st.error(f"계산 실패: {e}")
+
+        r = ss.get("sim_results", {}).get(sid)
+        if r:
+            S_ = r["stats"]
+            pct = lambda v: "-" if v is None else f"{v * 100:+.1f}%"
+            col = lambda v: "#888" if not v else (UP if v > 0 else DOWN)
+            cells = [("총수익률", pct(S_["총수익률"]), col(S_["총수익률"])), ("단순보유", pct(S_["단순보유"]), col(S_["단순보유"])),
+                     ("최대낙폭", pct(S_["최대낙폭"]), DOWN), ("단순보유 낙폭", pct(S_["단순보유낙폭"]), DOWN),
+                     ("거래 횟수", f"{S_['거래횟수']}회", "#333"),
+                     ("승률", "-" if S_["승률"] is None else f"{S_['승률'] * 100:.0f}%", "#333"),
+                     ("거래당 평균", pct(S_["평균수익"]), col(S_["평균수익"])),
+                     ("평균 보유", "-" if S_["평균보유일"] is None else f"{S_['평균보유일']:.0f}일", "#333"),
+                     ("연평균", pct(S_["연평균"]), col(S_["연평균"])), ("보유 비중", f"{S_['보유비중'] * 100:.0f}%", "#333")]
+            grid = "".join(f"<div style='padding:6px 4px;border-bottom:1px solid #f0f1f2'><div style='font-size:11.5px;color:#888'>"
+                           f"{a}</div><div style='font-size:16px;font-weight:600;color:{c}'>{b}</div></div>" for a, b, c in cells)
+            st.markdown(f"<div style='font-size:13px;color:#555;margin:6px 0'>{html.escape(r['label'])} · {S_['기간']} · "
+                        f"출처 {html.escape(r['src'])}</div><div style='display:grid;grid-template-columns:1fr 1fr;gap:0 12px'>"
+                        f"{grid}</div>", unsafe_allow_html=True)
+            if r["open"]:
+                st.caption(f"끝날 때 보유 중: {r['open']['entry']:%Y-%m-%d} 매수, 마지막 종가 기준 {pct(r['open']['ret'])} (총수익률에 포함)")
+            # 차트: 기간 가격 + 매수▲ 매도▼
+            raw_ = ss.get("sim_raw", {}).get(sid)
+            if raw_ is not None:
+                mk_ = []
+                for _, t in r["trades"].iterrows():
+                    mk_.append({"time": f"{t['매수일']:%Y-%m-%d}", "position": "belowBar", "color": UP, "shape": "arrowUp", "text": "매수"})
+                    mk_.append({"time": f"{t['매도일']:%Y-%m-%d}", "position": "aboveBar", "color": DOWN, "shape": "arrowDown",
+                                "text": t["사유"] if t["사유"] != "매도조건" else "매도"})
+                if r["open"]:
+                    mk_.append({"time": f"{r['open']['entry']:%Y-%m-%d}", "position": "belowBar", "color": UP, "shape": "arrowUp", "text": "매수"})
+                mk_.sort(key=lambda d: d["time"])
+                ns = sorted({int(c.get(p)) for g in ("buy", "sell") for c in strat[g]["conds"]
+                             for p in ("n", "a", "b") if p in c and c["type"] in ("ma_cross_up", "ma_cross_down", "above_ma",
+                                                                                  "below_ma", "golden", "dead")})[:4]
+                colors = {n: c for n, c in zip(ns, ["#ff8c00", "#2e7d32", "#9c27b0", "#607d8b"])}
+                med_ = float(raw_["Close"].tail(250).median())
+                html_, h_ = build_html(raw_, r["equity"].index[0], chart_type="캔들",
+                                       mas={n: ind.sma(raw_["Close"], n) for n in ns}, ma_colors=colors,
+                                       bb=None, ich=None, panels=["거래량"], lower={}, vol_ma=ind.sma(raw_["Volume"], 20),
+                                       log_y=False, up=UP, down=DOWN, main_h=360, pane_h=110, markers=mk_,
+                                       prec=2 if r["target"]["m"] == "US" else (0 if med_ >= 1000 else 2 if med_ >= 1 else 4))
+                components.html(html_, height=h_ + 6)
+            st.markdown("**자산 변화** <span style='color:gray;font-size:12px'>기법 vs 처음에 사서 계속 보유</span>",
+                        unsafe_allow_html=True)
+            st.line_chart(pd.DataFrame({"기법": r["equity"], "단순보유": r["bh"]}), height=220, color=[UP, "#9aa0a6"])
+            if len(r["trades"]):
+                tt = r["trades"].copy()
+                tt["매수일"] = tt["매수일"].dt.strftime("%Y-%m-%d")
+                tt["매도일"] = tt["매도일"].dt.strftime("%Y-%m-%d")
+                tt["수익률"] = (tt["수익률"] * 100).round(2)
+                tt = tt.rename(columns={"수익률": "수익률(%)"}).iloc[::-1]
+                st.markdown("**거래 내역** <span style='color:gray;font-size:12px'>최근 거래가 위</span>", unsafe_allow_html=True)
+                st.dataframe(tt, hide_index=True, height=min(38 + 35 * len(tt), 360))
+            else:
+                st.info("이 기간에는 매수 조건이 맞은 날이 없었어요. 조건이나 기간을 바꿔 보세요.")
+            st.caption("과거 결과는 미래 수익을 보장하지 않아요. 숫자를 여러 번 바꿔 가장 좋은 결과를 고르면 과거에만 맞는 "
+                       "기법이 되기 쉬우니, 다른 종목·기간에서도 비슷한지 확인해 보세요.")
     st.stop()
 
 # ================================================================ 화면 2: 종목 검색 (+)

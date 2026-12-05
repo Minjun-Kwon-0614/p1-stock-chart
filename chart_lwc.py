@@ -30,7 +30,8 @@ def _vals(s: pd.Series, index: pd.Index, dec: int = 2) -> list:
 def build_html(df: pd.DataFrame, view_start, *, chart_type: str, mas: dict, ma_colors: dict,
                ma_width: dict | None = None, bb: pd.DataFrame | None, ich: pd.DataFrame | None,
                panels: list[str], lower: dict, vol_ma: pd.Series, log_y: bool, up: str, down: str,
-               main_h: int = 420, pane_h: int = 140, prec: int | None = None) -> tuple[str, int]:
+               main_h: int = 420, pane_h: int = 140, prec: int | None = None,
+               markers: list | None = None) -> tuple[str, int]:
     """차트 HTML과 전체 높이(px)를 돌려준다. df·지표는 전체 기간 데이터."""
     ix = df.index
     ma_width = ma_width or {}
@@ -77,7 +78,7 @@ def build_html(df: pd.DataFrame, view_start, *, chart_type: str, mas: dict, ma_c
         "o": _vals(df["Open"], ix, pd_), "h": _vals(df["High"], ix, pd_), "l": _vals(df["Low"], ix, pd_),
         "c": _vals(df["Close"], ix, pd_),
         "candle": chart_type == "캔들", "overlays": overlays, "panes": panes, "logY": log_y,
-        "up": up, "down": down, "prec": pd_, "from": pd.Timestamp(view_start).strftime("%Y-%m-%d"),
+        "up": up, "down": down, "prec": pd_, "markers": markers or [], "from": pd.Timestamp(view_start).strftime("%Y-%m-%d"),
     }
     data = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).replace("</", "<\\/")
     lower_h = (pane_h * len(panes) + 28) if panes else 0
@@ -139,6 +140,7 @@ html,body{{margin:0;padding:0;background:#fff;font-family:-apple-system,"Apple S
     ? T.map((t, i) => ({{ time: t, open: P.o[i], high: P.h[i], low: P.l[i], close: P.c[i] }}))
     : series(P.c));
   if (P.logY) main.priceScale().applyOptions({{ mode: C.PriceScaleMode.Logarithmic }});
+  if (P.markers.length && C.createSeriesMarkers) C.createSeriesMarkers(main, P.markers);   // 시뮬레이션 매수·매도 표시
   P.overlays.forEach(o => ch1.addSeries(C.LineSeries,
       lineOpt(o.color, {{ lineStyle: o.style, lineWidth: o.width || 1, priceFormat: intFmt }})).setData(series(o.vals)));
 

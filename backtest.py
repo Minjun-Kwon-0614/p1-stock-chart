@@ -1,0 +1,228 @@
+"""시뮬레이션(백테스트) 엔진 — 기법 카드 하나를 한 종목의 일봉에 돌려 본다.
+
+규칙 (결과를 실제보다 좋게 만들지 않기 위한 약속)
+- 매수·매도 조건은 그날 '종가'까지의 정보로만 판단하고, 체결은 '다음 거래일' 시가(또는 종가)
+- 손절·익절은 보유 중 그날 저가·고가가 가격에 닿으면 그 가격에 체결 (시가가 이미 넘었으면 시가)
+  같은 날 손절·익절이 둘 다 닿으면 손절이 먼저 일어났다고 본다 (보수적으로)
+- 수수료는 사고팔 때 모두, 세금은 팔 때만, 슬리피지는 불리한 쪽으로
+- 한 번에 한 포지션만 (매수 → 매도 → 다시 매수)
+"""
+from __future__ import annotations
+
+import math
+import uuid
+
+import numpy as np
+import pandas as pd
+
+import indicators as ind
+
+# ---------------------------------------------------------------- 조건 블록
+# type: (이름, [(파라미터, 라벨, 기본값, 최소, 최대, 단계)], 설명 틀)
+BLOCKS = {
+    "ma_cross_up":   ("종가가 이평선 위로 돌파", [("n", "이평선(일)", 224, 2, 1000, 1)], "종가가 {n}일선을 위로 돌파"),
+    "ma_cross_down": ("종가가 이평선 아래로 이탈", [("n", "이평선(일)", 20, 2, 1000, 1)], "종가가 {n}일선을 아래로 이탈"),
+    "above_ma":      ("종가가 이평선 위에 있음", [("n", "이평선(일)", 60, 2, 1000, 1)], "종가가 {n}일선 위"),
+    "below_ma":      ("종가가 이평선 아래에 있음", [("n", "이평선(일)", 60, 2, 1000, 1)], "종가가 {n}일선 아래"),
+    "golden":        ("골든크로스 (단기선이 장기선 위로)", [("a", "단기(일)", 5, 2, 500, 1), ("b", "장기(일)", 20, 3, 1000, 1)],
+                      "{a}일선이 {b}일선을 위로 돌파"),
+    "dead":          ("데드크로스 (단기선이 장기선 아래로)", [("a", "단기(일)", 5, 2, 500, 1), ("b", "장기(일)", 20, 3, 1000, 1)],
+                      "{a}일선이 {b}일선을 아래로 돌파"),
+    "rsi_below":     ("RSI가 기준 이하", [("x", "기준", 30, 1, 99, 1), ("n", "RSI 기간", 14, 2, 100, 1)], "RSI({n}) ≤ {x}"),
+    "rsi_above":     ("RSI가 기준 이상", [("x", "기준", 70, 1, 99, 1), ("n", "RSI 기간", 14, 2, 100, 1)], "RSI({n}) ≥ {x}"),
+    "rsi_up":        ("RSI가 기준을 위로 돌파", [("x", "기준", 30, 1, 99, 1), ("n", "RSI 기간", 14, 2, 100, 1)], "RSI({n})가 {x}를 위로 돌파"),
+    "macd_golden":   ("MACD가 시그널 위로 돌파", [], "MACD 골든크로스"),
+    "macd_dead":     ("MACD가 시그널 아래로 돌파", [], "MACD 데드크로스"),
+    "vol_spike":     ("거래량 급증", [("k", "평균의 몇 배", 3.0, 1.1, 50.0, 0.1), ("n", "평균 기간(일)", 20, 2, 250, 1)],
+                      "거래량 ≥ {n}일 평균의 {k}배"),
+    "new_high":      ("N일 신고가 돌파", [("n", "기간(일)", 52 * 5, 5, 1000, 1)], "종가가 직전 {n}일 최고가 돌파"),
+    "new_low":       ("N일 신저가 이탈", [("n", "기간(일)", 20, 5, 1000, 1)], "종가가 직전 {n}일 최저가 이탈"),
+    "chg_up":        ("하루 상승률 이상", [("x", "상승률(%)", 5.0, 0.1, 30.0, 0.1)], "하루 +{x}% 이상 상승"),
+    "chg_down":      ("하루 하락률 이상", [("x", "하락률(%)", 5.0, 0.1, 30.0, 0.1)], "하루 −{x}% 이상 하락"),
+}
+
+
+def new_cond(t: str) -> dict:
+    return {"id": uuid.uuid4().hex[:8], "type": t, **{p: d for p, _, d, *_ in BLOCKS[t][1]}}
+
+
+def describe(c: dict) -> str:
+    name, params, tpl = BLOCKS.get(c.get("type"), ("?", [], "?"))
+    vals = {p: (int(c.get(p, d)) if float(c.get(p, d)).is_integer() else c.get(p, d)) for p, _, d, *_ in params}
+    return tpl.format(**vals)
+
+
+def new_strategy(n: int) -> dict:
+    return {
+        "id": uuid.uuid4().hex[:8], "name": f"기법 {n}",
+        "buy": {"logic": "and", "conds": [new_cond("ma_cross_up")]},
+        "sell": {"logic": "or", "conds": [new_cond("ma_cross_down")]},
+        "stop": 10.0, "take": 0.0, "max_hold": 0,
+        "fill": "next_open", "capital": 10_000_000, "size_mode": "all", "size_amount": 1_000_000,
+        "fee": 0.015, "tax": 0.20, "slip": 0.05,
+    }
+
+
+def summary(s: dict) -> str:
+    b, se = len(s["buy"]["conds"]), len(s["sell"]["conds"])
+    extra = []
+    if s.get("stop"):
+        extra.append(f"손절 −{s['stop']:g}%")
+    if s.get("take"):
+        extra.append(f"익절 +{s['take']:g}%")
+    if s.get("max_hold"):
+        extra.append(f"최대 {int(s['max_hold'])}일")
+    return f"매수 {b}개 · 매도 {se}개" + (" · " + " · ".join(extra) if extra else "")
+
+
+def _cond_signal(df: pd.DataFrame, c: dict) -> pd.Series:
+    t, cl, hi, lo, vo = c["type"], df["Close"], df["High"], df["Low"], df["Volume"]
+    g = lambda k, d=0: c.get(k, d)
+    up = lambda a, b: (a > b) & (a.shift(1) <= b.shift(1))      # a가 b를 위로 돌파
+    if t == "ma_cross_up":
+        return up(cl, ind.sma(cl, int(g("n"))))
+    if t == "ma_cross_down":
+        return up(ind.sma(cl, int(g("n"))), cl)
+    if t == "above_ma":
+        return cl > ind.sma(cl, int(g("n")))
+    if t == "below_ma":
+        return cl < ind.sma(cl, int(g("n")))
+    if t in ("golden", "dead"):
+        a, b = ind.sma(cl, int(g("a"))), ind.sma(cl, int(g("b")))
+        return up(a, b) if t == "golden" else up(b, a)
+    if t in ("rsi_below", "rsi_above", "rsi_up"):
+        r = ind.rsi(cl, int(g("n", 14)))
+        x = float(g("x"))
+        if t == "rsi_below":
+            return r <= x
+        if t == "rsi_above":
+            return r >= x
+        return (r > x) & (r.shift(1) <= x)
+    if t in ("macd_golden", "macd_dead"):
+        m = ind.macd(cl)
+        return up(m["macd"], m["signal"]) if t == "macd_golden" else up(m["signal"], m["macd"])
+    if t == "vol_spike":
+        return vo >= ind.sma(vo, int(g("n", 20))).shift(1) * float(g("k"))
+    if t == "new_high":
+        return cl > hi.rolling(int(g("n")), min_periods=int(g("n"))).max().shift(1)
+    if t == "new_low":
+        return cl < lo.rolling(int(g("n")), min_periods=int(g("n"))).min().shift(1)
+    if t == "chg_up":
+        return cl.pct_change() * 100 >= float(g("x"))
+    if t == "chg_down":
+        return cl.pct_change() * 100 <= -float(g("x"))
+    return pd.Series(False, index=df.index)
+
+
+def signal(df: pd.DataFrame, group: dict) -> pd.Series:
+    conds = group.get("conds") or []
+    if not conds:
+        return pd.Series(False, index=df.index)
+    sigs = [_cond_signal(df, c).fillna(False).astype(bool) for c in conds]
+    out = sigs[0]
+    for s in sigs[1:]:
+        out = (out & s) if group.get("logic", "and") == "and" else (out | s)
+    return out
+
+
+# ---------------------------------------------------------------- 실행
+def _mdd(eq: pd.Series) -> float:
+    return float((eq / eq.cummax() - 1).min()) if len(eq) else 0.0
+
+
+def run(df: pd.DataFrame, s: dict, start=None, end=None, fractional: bool = False) -> dict:
+    """df: 전체 일봉(지표 계산용 앞부분 포함). start~end 구간에서만 매매."""
+    buy_sig, sell_sig = signal(df, s["buy"]), signal(df, s["sell"])
+    idx = df.index
+    lo_i = int(idx.searchsorted(pd.Timestamp(start))) if start is not None else 0
+    hi_i = int(idx.searchsorted(pd.Timestamp(end), side="right")) if end is not None else len(idx)
+    if hi_i - lo_i < 3:
+        raise ValueError("시뮬레이션 기간의 데이터가 너무 적어요.")
+    O, H, L, C = (df[k].to_numpy(float) for k in ("Open", "High", "Low", "Close"))
+    fee, tax, slip = s.get("fee", 0) / 100, s.get("tax", 0) / 100, s.get("slip", 0) / 100
+    stop, take, max_hold = s.get("stop", 0) / 100, s.get("take", 0) / 100, int(s.get("max_hold", 0) or 0)
+    nxt_close = s.get("fill") == "next_close"
+    cash, shares, entry_px, entry_i, cost_basis = float(s.get("capital", 10_000_000)), 0.0, 0.0, -1, 0.0
+    pending = None                    # 다음 날 처리할 주문: 'buy' / ('sell', 사유)
+    trades, eq = [], []
+
+    def qty_for(px):
+        budget = cash if s.get("size_mode", "all") == "all" else min(cash, float(s.get("size_amount", cash)))
+        q = budget / (px * (1 + fee))
+        return q if fractional else math.floor(q)
+
+    for i in range(lo_i, hi_i):
+        fill_px = C[i] if nxt_close else O[i]
+        # 1) 어제 신호로 정해진 주문 체결
+        if pending == "buy" and shares == 0:
+            px = fill_px * (1 + slip)
+            q = qty_for(px)
+            if q > 0:
+                cost = q * px * (1 + fee)
+                cash -= cost
+                shares, entry_px, entry_i, cost_basis = q, px, i, cost
+        elif isinstance(pending, tuple) and shares > 0:
+            px = fill_px * (1 - slip)
+            cash += shares * px * (1 - fee - tax)
+            trades.append((entry_i, i, entry_px, px, cost_basis, shares * px * (1 - fee - tax), pending[1]))
+            shares = 0
+        pending = None
+        # 2) 보유 중 손절·익절 (그날 가격이 닿으면 즉시)
+        # (다음 날 시가에 샀으면 그날 장중부터, 종가에 샀으면 다음 날부터 확인)
+        if shares > 0 and (i > entry_i or not nxt_close):
+            hit = None
+            if stop and L[i] <= entry_px * (1 - stop):
+                hit = (min(O[i], entry_px * (1 - stop)), "손절")      # 시가부터 갭하락이면 시가에
+            elif take and H[i] >= entry_px * (1 + take):
+                hit = (max(O[i], entry_px * (1 + take)), "익절")
+            if hit:
+                px = hit[0] * (1 - slip)
+                cash += shares * px * (1 - fee - tax)
+                trades.append((entry_i, i, entry_px, px, cost_basis, shares * px * (1 - fee - tax), hit[1]))
+                shares = 0
+        # 3) 오늘 종가 기준 신호 → 내일 주문
+        if i < hi_i - 1:
+            if shares == 0 and buy_sig.iat[i]:
+                pending = "buy"
+            elif shares > 0:
+                if sell_sig.iat[i]:
+                    pending = ("sell", "매도조건")
+                elif max_hold and (i - entry_i) >= max_hold:
+                    pending = ("sell", "보유기간")
+        eq.append(cash + shares * C[i])
+
+    days = idx[lo_i:hi_i]
+    equity = pd.Series(eq, index=days)
+    open_pos = None
+    if shares > 0:                    # 끝날 때 들고 있는 종목은 마지막 종가로 평가
+        open_pos = {"entry": days[0] if entry_i < lo_i else idx[entry_i], "entry_px": entry_px,
+                    "last_px": C[hi_i - 1], "ret": C[hi_i - 1] * (1 - fee - tax) / (entry_px * (1 + fee)) - 1}
+    tdf = pd.DataFrame([{
+        "매수일": idx[a], "매도일": idx[b], "매수가": ep, "매도가": xp,
+        "수익률": out / cost - 1, "보유일": b - a, "사유": why} for a, b, ep, xp, cost, out, why in trades])
+    bh = pd.Series(C[lo_i:hi_i] / C[lo_i], index=days) * equity.iloc[0]
+    years = max((days[-1] - days[0]).days / 365.25, 1e-9)
+    tot = equity.iloc[-1] / equity.iloc[0] - 1
+    stats = {
+        "총수익률": tot, "연평균": (1 + tot) ** (1 / years) - 1 if years >= 0.5 and tot > -1 else None,
+        "최대낙폭": _mdd(equity), "거래횟수": len(tdf),
+        "승률": float((tdf["수익률"] > 0).mean()) if len(tdf) else None,
+        "평균수익": float(tdf["수익률"].mean()) if len(tdf) else None,
+        "평균보유일": float(tdf["보유일"].mean()) if len(tdf) else None,
+        "보유비중": float(np.mean([1.0 if v else 0.0 for v in (_held_mask(len(days), trades, lo_i, open_pos is not None,
+                                                               entry_i))])),
+        "단순보유": float(C[hi_i - 1] / C[lo_i] - 1), "단순보유낙폭": _mdd(bh),
+        "기간": f"{days[0]:%Y-%m-%d} ~ {days[-1]:%Y-%m-%d}",
+    }
+    return {"equity": equity, "bh": bh, "trades": tdf, "stats": stats, "open": open_pos}
+
+
+def _held_mask(n, trades, lo_i, still_open, entry_i):
+    m = [False] * n
+    for a, b, *_ in trades:
+        for k in range(max(a, lo_i) - lo_i, min(b, lo_i + n) - lo_i):
+            m[k] = True
+    if still_open:
+        for k in range(max(entry_i, lo_i) - lo_i, n):
+            m[k] = True
+    return m

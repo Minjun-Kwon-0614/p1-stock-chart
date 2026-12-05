@@ -188,16 +188,18 @@ function renderList(a) {
   if (!items.length) {
     root.innerHTML = '<div class="empty">' + esc(a.empty || "목록이 비어 있어요.") + "</div>";
   } else {
-    root.innerHTML = (a.edit ? '<div class="hint">≡를 끌거나 종목을 길게 누른 채 끌면 순서가 바뀌어요 · ✕ 삭제</div>' : "") +
+    root.innerHTML = (a.edit ? '<div class="hint">≡를 끌거나 길게 누른 채 끌면 순서가 바뀌어요 · ✕ 삭제</div>' : "") +
       items.map((it, i) => {
       const q = quotes[it.k] || null, ch = fmtChg(q);
       const right = a.edit
         ? '<button class="btn del" data-del="' + i + '" aria-label="삭제">✕</button>'
-        : '<div class="px"><b>' + esc(fmtPrice(q) || "…") + '</b><span class="' + ch.c + '">' + esc(ch.t) + "</span></div>";
+        : it.rt !== undefined      // 직접 넣은 오른쪽 글씨 (예: 기법 목록의 최근 결과)
+          ? '<div class="px"><b class="' + esc(it.rc || "") + '">' + esc(it.rt) + '</b><span class="z">' + esc(it.rs || "") + "</span></div>"
+          : '<div class="px"><b>' + esc(fmtPrice(q) || "…") + '</b><span class="' + ch.c + '">' + esc(ch.t) + "</span></div>";
       return '<div class="row' + (a.edit ? " edit" : "") + '" data-i="' + i + '">' +
         (a.edit ? '<div class="grip" aria-label="끌어서 순서 바꾸기">≡</div>' : "") +
         '<div class="nm"><b>' + esc(it.n) + "</b><span>" +
-        esc(it.c) + " · " + esc(it.label || "") + "</span></div>" + right + "</div>";
+        (it.sub !== undefined ? esc(it.sub) : esc(it.c) + " · " + esc(it.label || "")) + "</span></div>" + right + "</div>";
     }).join("");
     if (a.edit) enableDrag(root);
   }
