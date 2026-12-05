@@ -38,7 +38,7 @@ importlib.reload(mk)
 importlib.reload(cloud)
 build_html = chart_lwc.build_html
 
-REV = "r17"   # 수정할 때마다 r2, r3 … 로 올려서 반영 여부 확인
+REV = "r18"   # 수정할 때마다 r2, r3 … 로 올려서 반영 여부 확인
 
 st.set_page_config(page_title=f"P1-차트 ({REV})", page_icon="📈", layout="wide")
 
@@ -395,9 +395,15 @@ def hrow(key: str | None = None):
 st.markdown("""<style>
 header[data-testid="stHeader"] { display: none; }
 [data-testid="stMainBlockContainer"], .block-container { padding-top: 0.5rem !important; }
-.st-key-top_list, .st-key-top_search, .st-key-top_chart {
+/* key 클래스는 안쪽 상자에 붙고, 바깥 감싸개(stLayoutWrapper)가 같은 높이라서
+   감싸개 쪽에 sticky를 줘야 실제로 고정된다 (r17에서 안 된 이유) */
+[data-testid="stLayoutWrapper"]:has(> .st-key-top_list),
+[data-testid="stLayoutWrapper"]:has(> .st-key-top_search),
+[data-testid="stLayoutWrapper"]:has(> .st-key-top_chart) {
   position: sticky; top: 0; z-index: 1000; background: #ffffff;
-  padding: 6px 0 6px; margin-top: -2px; border-bottom: 1px solid #eceef0;
+}
+.st-key-top_list, .st-key-top_search, .st-key-top_chart {
+  background: #ffffff; padding: 6px 0 8px; border-bottom: 1px solid #eceef0;
 }
 </style>""", unsafe_allow_html=True)
 
@@ -546,18 +552,20 @@ if ss.view == "list":
 
 # ================================================================ 화면 2: 종목 검색 (+)
 if ss.view == "search":
-    with hrow("top_search"):
-        if st.button("←", key="back_search", help="뒤로"):
-            go("list")
-            st.rerun()
-        st.markdown(f"**종목 추가** <span style='color:gray;font-size:13px'>→ {html.escape(cur_list['name'])}</span>",
-                    unsafe_allow_html=True)
-    smkt = st.segmented_control("시장", list(CODE_OF), default="한국 주식", selection_mode="single",
-                                key="search_mkt", label_visibility="collapsed") or "한국 주식"
-    m = CODE_OF[smkt]
+    top = st.container(key="top_search")          # ← 줄 · 시장 버튼 · 검색칸까지 한 덩어리로 고정
+    with top:
+        with hrow():
+            if st.button("←", key="back_search", help="뒤로"):
+                go("list")
+                st.rerun()
+            st.markdown(f"**종목 추가** <span style='color:gray;font-size:13px'>→ {html.escape(cur_list['name'])}</span>",
+                        unsafe_allow_html=True)
+        smkt = st.segmented_control("시장", list(CODE_OF), default="한국 주식", selection_mode="single",
+                                    key="search_mkt", label_visibility="collapsed") or "한국 주식"
+        m = CODE_OF[smkt]
+        q = st.text_input("검색", key=f"q_{m}", placeholder="종목명이나 코드 (예: 삼성, 005930, AAPL, 비트)",
+                          label_visibility="collapsed").strip()
     lst, ok = (load_listing() if m == "KR" else load_us_listing() if m == "US" else load_coin_listing())
-    q = st.text_input("검색", key=f"q_{m}", placeholder="종목명이나 코드 (예: 삼성, 005930, AAPL, 비트)",
-                      label_visibility="collapsed").strip()
     if q:
         ql = q.lower()
         hay = (lst["Name"].astype(str) + " " + lst["Code"].astype(str) + " " +
