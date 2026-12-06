@@ -42,7 +42,7 @@ build_html = chart_lwc.build_html
 
 # 버전 표시: 버전 1 정리(2026-12-05) 이후 수정은 P1_ver1_r1, P1_ver1_r2 … 로 올림 (REV_N을 1씩)
 VERSION = "ver1"
-REV_N = 9                 # 0 = 버전 1 정리본, 이후 업데이트마다 +1
+REV_N = 10                 # 0 = 버전 1 정리본, 이후 업데이트마다 +1
 REV = f"P1_{VERSION}" + (f"_r{REV_N}" if REV_N else "")      # 예: P1_ver1_r2
 
 st.set_page_config(page_title=REV, page_icon="📈", layout="wide")
@@ -806,7 +806,7 @@ if ss.view == "strat":
                                                      format="%.2f", key=K("tax")))
                 strat["slip"] = float(st.number_input("슬리피지(%)", 0.0, 5.0, float(strat.get("slip", 0.05)), 0.01,
                                                       format="%.2f", key=K("slip")))
-            st.caption("세금 기본값 0.20%는 예시예요. 시장·연도마다 다르니 맞는 값으로 바꿔 쓰세요. 코인·미국 주식은 0으로 두면 돼요.")
+            st.caption("세금 기본값 0.20%는 2026년 국내 주식 매도세 기준이에요(코스피 거래세 0.05%+농특세 0.15%, 코스닥 0.20%). 세율은 바뀔 수 있고, 코인은 0으로 두면 돼요.")
         else:
             cond_editor("buy", "언제 사나 (매수 조건)", "and")
             st.caption("그날 종가 기준으로 조건이 맞으면 다음 거래일에 사요.")
@@ -837,7 +837,7 @@ if ss.view == "strat":
                                                      format="%.2f", key=K("tax")))
                 strat["slip"] = float(st.number_input("슬리피지(%)", 0.0, 5.0, float(strat.get("slip", 0.05)), 0.01,
                                                       format="%.2f", key=K("slip")))
-            st.caption("세금 기본값 0.20%는 예시예요. 시장·연도마다 다르니 맞는 값으로 바꿔 쓰세요. 코인·미국 주식은 0으로 두면 돼요.")
+            st.caption("세금 기본값 0.20%는 2026년 국내 주식 매도세 기준이에요(코스피 거래세 0.05%+농특세 0.15%, 코스닥 0.20%). 세율은 바뀔 수 있고, 코인은 0으로 두면 돼요.")
 
     if json.dumps(strat, sort_keys=True, ensure_ascii=False) != before:     # 설정이 바뀌면 이전 결과는 지움
         ss.get("sim_results", {}).pop(sid, None)

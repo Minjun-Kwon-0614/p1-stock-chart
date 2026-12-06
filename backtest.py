@@ -102,7 +102,7 @@ def new_strategy(n: int) -> dict:
         "id": uuid.uuid4().hex[:8], "name": f"기법 {n}", "kind": "custom",
         "buy": {"logic": "and", "conds": [new_cond("ma_cross_up")]},
         "sell": {"logic": "or", "conds": [new_cond("ma_cross_down")]},
-        "stop": 10.0, "take": 0.0, "max_hold": 0,
+        "stop": 0.0, "take": 0.0, "max_hold": 0,             # 안전장치 기본은 모두 사용 안 함 (r10)
         "fill": "next_open", "capital": 10_000_000, "size_mode": "all", "size_amount": 1_000_000,
         "fee": 0.015, "tax": 0.20, "slip": 0.05,
     }
