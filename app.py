@@ -42,7 +42,7 @@ build_html = chart_lwc.build_html
 
 # 버전 표시: 버전 1 정리(2026-12-05) 이후 수정은 P1_ver1_r1, P1_ver1_r2 … 로 올림 (REV_N을 1씩)
 VERSION = "ver1"
-REV_N = 10                 # 0 = 버전 1 정리본, 이후 업데이트마다 +1
+REV_N = 11                 # 0 = 버전 1 정리본, 이후 업데이트마다 +1
 REV = f"P1_{VERSION}" + (f"_r{REV_N}" if REV_N else "")      # 예: P1_ver1_r2
 
 st.set_page_config(page_title=REV, page_icon="📈", layout="wide")
@@ -745,11 +745,17 @@ if ss.view == "strat":
     def cond_editor(side: str, title: str, logic_default: str):
         grp = strat[side]
         st.markdown(f"**{title}**")
-        lg = st.segmented_control(f"{title} 묶는 방법", ["모두 만족", "하나라도"], key=K(f"{side}_logic"),
-                                  default="모두 만족" if grp.get("logic", logic_default) == "and" else "하나라도",
-                                  label_visibility="collapsed")
-        grp["logic"] = "and" if (lg or "모두 만족") == "모두 만족" else "or"
+        LOGIC = {"and": "모두 만족", "or": "하나라도", "k": "N개 이상"}
+        cur = grp.get("logic", logic_default)
+        lg = st.segmented_control(f"{title} 묶는 방법", list(LOGIC.values()), key=K(f"{side}_logic"),
+                                  default=LOGIC.get(cur, "모두 만족"), label_visibility="collapsed")
+        grp["logic"] = {v: k for k, v in LOGIC.items()}.get(lg or LOGIC.get(cur, "모두 만족"), "and")
         grp["conds"] = [c for c in grp["conds"] if c.get("type") in bt.BLOCKS]   # 없어진 블록(r6 기법1 등)은 정리
+        if grp["logic"] == "k":                       # 예: 조건 3개 중 2개 이상 맞으면
+            n = max(len(grp["conds"]), 1)
+            kk = st.number_input(f"조건 {len(grp['conds'])}개 중 몇 개 이상 맞으면", min_value=1, max_value=n,
+                                 value=min(max(int(grp.get("k", 2)), 1), n), step=1, key=K(f"{side}_k"))
+            grp["k"] = int(kk)
         for c in list(grp["conds"]):
             name, params, _ = bt.BLOCKS[c["type"]]
             with st.container(border=True, key=K(f"c_{c['id']}")):

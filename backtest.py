@@ -167,9 +167,13 @@ def signal(df: pd.DataFrame, group: dict) -> pd.Series:
     if not conds:
         return pd.Series(False, index=df.index)
     sigs = [_cond_signal(df, c).fillna(False).astype(bool) for c in conds]
+    logic = group.get("logic", "and")
+    if logic == "k":                      # N개 이상 만족 (r11)
+        k = min(max(int(group.get("k", 2)), 1), len(sigs))
+        return sum(s.astype(int) for s in sigs) >= k
     out = sigs[0]
     for s in sigs[1:]:
-        out = (out & s) if group.get("logic", "and") == "and" else (out | s)
+        out = (out & s) if logic == "and" else (out | s)
     return out
 
 
