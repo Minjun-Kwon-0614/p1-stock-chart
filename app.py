@@ -42,7 +42,7 @@ build_html = chart_lwc.build_html
 
 # 버전 표시: 버전 1 정리(2026-12-05) 이후 수정은 P1_ver1_r1, P1_ver1_r2 … 로 올림 (REV_N을 1씩)
 VERSION = "ver1"
-REV_N = 8                 # 0 = 버전 1 정리본, 이후 업데이트마다 +1
+REV_N = 9                 # 0 = 버전 1 정리본, 이후 업데이트마다 +1
 REV = f"P1_{VERSION}" + (f"_r{REV_N}" if REV_N else "")      # 예: P1_ver1_r2
 
 st.set_page_config(page_title=REV, page_icon="📈", layout="wide")
@@ -438,6 +438,10 @@ header[data-testid="stHeader"] { display: none; }
 .st-key-tabbar button { width: 100%; border: 0 !important; background: transparent !important; padding: 0 2px !important;
   min-height: 50px; color: #8a9097 !important; font-weight: 600; box-shadow: none !important; }
 [data-testid="stMainBlockContainer"]:has(.st-key-tabbar) { padding-bottom: 88px !important; }
+/* 조건 카드 머리줄: 설명(왼쪽, 줄바꿈 가능) + ✕(오른쪽, 항상 보임) */
+[class*="st-key-condhdr_"] { flex-wrap: nowrap !important; align-items: center !important; }
+[class*="st-key-condhdr_"] > div:first-child { flex: 1 1 auto !important; min-width: 0 !important; }
+[class*="st-key-condhdr_"] > div:last-child { flex: 0 0 auto !important; }
 </style>""", unsafe_allow_html=True)
 
 
@@ -749,11 +753,13 @@ if ss.view == "strat":
         for c in list(grp["conds"]):
             name, params, _ = bt.BLOCKS[c["type"]]
             with st.container(border=True, key=K(f"c_{c['id']}")):
-                with hrow():
+                # 설명 글이 길어도 ✕가 밀려나지 않게 한 줄 고정 (r9: 기본 조건의 ✕가 안 보이던 문제)
+                with hrow(f"condhdr_{c['id']}"):
                     st.markdown(f"<span style='font-size:14px'>{html.escape(bt.describe(c))}</span>", unsafe_allow_html=True)
                     if st.button("✕", key=K(f"del_{c['id']}"), help="이 조건 빼기"):
                         grp["conds"] = [x for x in grp["conds"] if x["id"] != c["id"]]
-                        continue
+                        ss.get("sim_results", {}).pop(sid, None)
+                        st.rerun()
                 if params:
                     with hrow():
                         for p, lab, d, lo, hi, step in params:
