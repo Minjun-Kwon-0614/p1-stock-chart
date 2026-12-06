@@ -42,7 +42,7 @@ build_html = chart_lwc.build_html
 
 # 버전 표시: 버전 1 정리(2026-12-05) 이후 수정은 P1_ver1_r1, P1_ver1_r2 … 로 올림 (REV_N을 1씩)
 VERSION = "ver1"
-REV_N = 7                 # 0 = 버전 1 정리본, 이후 업데이트마다 +1
+REV_N = 8                 # 0 = 버전 1 정리본, 이후 업데이트마다 +1
 REV = f"P1_{VERSION}" + (f"_r{REV_N}" if REV_N else "")      # 예: P1_ver1_r2
 
 st.set_page_config(page_title=REV, page_icon="📈", layout="wide")
@@ -787,8 +787,20 @@ if ss.view == "strat":
                             if preset.get("tbd") else ""), unsafe_allow_html=True)
                 for line in preset["desc"]:
                     st.markdown(f"<div style='font-size:14px;line-height:1.6'>• {html.escape(line)}</div>", unsafe_allow_html=True)
-            st.caption("내 기법은 매수·매도 조건, 안전장치, 매매 설정이 기법 안에 정해져 있어서 따로 설정할 게 없어요. "
-                       "▶ 실행에서 종목과 기간만 고르면 돼요.")
+            st.caption("내 기법은 매수·매도 조건, 안전장치, 매매 방식이 기법 안에 정해져 있어요. "
+                       "아래 계좌·비용 값만 직접 바꿀 수 있어요.")
+            st.markdown("**계좌·비용 설정** <span style='color:gray;font-size:12px'>직접 바꿀 수 있어요</span>",
+                        unsafe_allow_html=True)
+            strat["capital"] = int(st.number_input("시작 금액(원·달러)", 1, 10**12, int(strat.get("capital", 10_000_000)),
+                                                   1_000_000, key=K("cap")))
+            with hrow():
+                strat["fee"] = float(st.number_input("수수료(%·편도)", 0.0, 5.0, float(strat.get("fee", 0.015)), 0.005,
+                                                     format="%.3f", key=K("fee")))
+                strat["tax"] = float(st.number_input("세금(%·매도)", 0.0, 5.0, float(strat.get("tax", 0.2)), 0.01,
+                                                     format="%.2f", key=K("tax")))
+                strat["slip"] = float(st.number_input("슬리피지(%)", 0.0, 5.0, float(strat.get("slip", 0.05)), 0.01,
+                                                      format="%.2f", key=K("slip")))
+            st.caption("세금 기본값 0.20%는 예시예요. 시장·연도마다 다르니 맞는 값으로 바꿔 쓰세요. 코인·미국 주식은 0으로 두면 돼요.")
         else:
             cond_editor("buy", "언제 사나 (매수 조건)", "and")
             st.caption("그날 종가 기준으로 조건이 맞으면 다음 거래일에 사요.")

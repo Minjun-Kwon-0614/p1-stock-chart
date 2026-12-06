@@ -66,12 +66,20 @@ PRESETS = {
 }
 
 
+# 내 기법을 골라도 사용자가 직접 바꿀 수 있는 값 (계좌·시장에 따라 달라지는 값) — r8
+USER_FIELDS = ("capital", "fee", "tax", "slip")
+
+
 def effective(s: dict) -> dict:
-    """실제로 계산에 쓸 설정. 내 기법을 고른 경우 그 기법의 정의를 그대로 씀."""
+    """실제로 계산에 쓸 설정. 내 기법이면 그 기법의 정의를 쓰되, 시작 금액·수수료·세금·슬리피지는 사용자 값."""
     p = PRESETS.get(s.get("kind", "custom"))
     if not p:
         return s
-    return {**s, **json_copy(p["strategy"])}
+    eff = {**s, **json_copy(p["strategy"])}
+    for k in USER_FIELDS:
+        if k in s:
+            eff[k] = s[k]
+    return eff
 
 
 def json_copy(d):
