@@ -42,7 +42,7 @@ build_html = chart_lwc.build_html
 
 # 버전 표시: 버전 1 정리(2026-12-05) 이후 수정은 P1_ver1_r1, P1_ver1_r2 … 로 올림 (REV_N을 1씩)
 VERSION = "ver1"
-REV_N = 11                 # 0 = 버전 1 정리본, 이후 업데이트마다 +1
+REV_N = 12                 # 0 = 버전 1 정리본, 이후 업데이트마다 +1
 REV = f"P1_{VERSION}" + (f"_r{REV_N}" if REV_N else "")      # 예: P1_ver1_r2
 
 st.set_page_config(page_title=REV, page_icon="📈", layout="wide")
@@ -440,6 +440,8 @@ header[data-testid="stHeader"] { display: none; }
 [data-testid="stMainBlockContainer"]:has(.st-key-tabbar) { padding-bottom: 88px !important; }
 /* 조건 카드 머리줄: 설명(왼쪽, 줄바꿈 가능) + ✕(오른쪽, 항상 보임) */
 [class*="st-key-condhdr_"] { flex-wrap: nowrap !important; align-items: center !important; }
+/* 묶는 방법 줄: 버튼 오른쪽에 작은 숫자 칸 (좁으면 다음 줄로) */
+[class*="st-key-logicrow_"] { align-items: center !important; gap: 6px !important; justify-content: flex-start !important; }
 [class*="st-key-condhdr_"] > div:first-child { flex: 1 1 auto !important; min-width: 0 !important; }
 [class*="st-key-condhdr_"] > div:last-child { flex: 0 0 auto !important; }
 </style>""", unsafe_allow_html=True)
@@ -747,15 +749,22 @@ if ss.view == "strat":
         st.markdown(f"**{title}**")
         LOGIC = {"and": "모두 만족", "or": "하나라도", "k": "N개 이상"}
         cur = grp.get("logic", logic_default)
-        lg = st.segmented_control(f"{title} 묶는 방법", list(LOGIC.values()), key=K(f"{side}_logic"),
-                                  default=LOGIC.get(cur, "모두 만족"), label_visibility="collapsed")
-        grp["logic"] = {v: k for k, v in LOGIC.items()}.get(lg or LOGIC.get(cur, "모두 만족"), "and")
         grp["conds"] = [c for c in grp["conds"] if c.get("type") in bt.BLOCKS]   # 없어진 블록(r6 기법1 등)은 정리
-        if grp["logic"] == "k":                       # 예: 조건 3개 중 2개 이상 맞으면
-            n = max(len(grp["conds"]), 1)
-            kk = st.number_input(f"조건 {len(grp['conds'])}개 중 몇 개 이상 맞으면", min_value=1, max_value=n,
-                                 value=min(max(int(grp.get("k", 2)), 1), n), step=1, key=K(f"{side}_k"))
-            grp["k"] = int(kk)
+        with hrow(f"logicrow_{side}"):                # 묶는 방법 버튼 + (N개 이상이면) 오른쪽에 작은 숫자 칸
+            lg = st.segmented_control(f"{title} 묶는 방법", list(LOGIC.values()), key=K(f"{side}_logic"),
+                                      default=LOGIC.get(cur, "모두 만족"), label_visibility="collapsed")
+            grp["logic"] = {v: k for k, v in LOGIC.items()}.get(lg or LOGIC.get(cur, "모두 만족"), "and")
+            if grp["logic"] == "k":                   # 예: 조건 3개 중 2개 이상 맞으면
+                n = max(len(grp["conds"]), 1)
+                kw = dict(min_value=1, max_value=n, value=min(max(int(grp.get("k", 2)), 1), n), step=1,
+                          key=K(f"{side}_k"), label_visibility="collapsed")
+                try:
+                    kk = st.number_input("몇 개 이상", width=96, **kw)
+                except TypeError:                     # 예전 Streamlit (width 없음)
+                    kk = st.number_input("몇 개 이상", **kw)
+                grp["k"] = int(kk)
+                st.markdown(f"<span style='font-size:12.5px;color:#666;white-space:nowrap'>개 / {len(grp['conds'])}개</span>",
+                            unsafe_allow_html=True)
         for c in list(grp["conds"]):
             name, params, _ = bt.BLOCKS[c["type"]]
             with st.container(border=True, key=K(f"c_{c['id']}")):
