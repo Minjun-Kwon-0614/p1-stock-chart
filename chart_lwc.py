@@ -31,7 +31,7 @@ def build_html(df: pd.DataFrame, view_start, *, chart_type: str, mas: dict, ma_c
                ma_width: dict | None = None, bb: pd.DataFrame | None, ich: pd.DataFrame | None,
                panels: list[str], lower: dict, vol_ma: pd.Series, log_y: bool, up: str, down: str,
                main_h: int = 420, pane_h: int = 140, prec: int | None = None,
-               markers: list | None = None) -> tuple[str, int]:
+               markers: list | None = None, focus: dict | None = None) -> tuple[str, int]:
     """차트 HTML과 전체 높이(px)를 돌려준다. df·지표는 전체 기간 데이터."""
     ix = df.index
     ma_width = ma_width or {}
@@ -78,7 +78,7 @@ def build_html(df: pd.DataFrame, view_start, *, chart_type: str, mas: dict, ma_c
         "o": _vals(df["Open"], ix, pd_), "h": _vals(df["High"], ix, pd_), "l": _vals(df["Low"], ix, pd_),
         "c": _vals(df["Close"], ix, pd_),
         "candle": chart_type == "캔들", "overlays": overlays, "panes": panes, "logY": log_y,
-        "up": up, "down": down, "prec": pd_, "markers": markers or [], "from": pd.Timestamp(view_start).strftime("%Y-%m-%d"),
+        "up": up, "down": down, "prec": pd_, "markers": markers or [], "focus": focus, "from": pd.Timestamp(view_start).strftime("%Y-%m-%d"),
     }
     data = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).replace("</", "<\\/")
     lower_h = (pane_h * len(panes) + 28) if panes else 0
@@ -99,11 +99,15 @@ html,body{{margin:0;padding:0;background:#fff;font-family:-apple-system,"Apple S
 #tools button{{min-width:34px;height:32px;font-size:17px;line-height:1;border:1px solid #ccc;border-radius:7px;
   background:#fff;color:#333;padding:0 8px}}
 #tools button.txt{{font-size:12px}}
+#hlband{{position:absolute;top:0;bottom:26px;background:rgba(255,214,0,.16);border-left:1px dashed #e0b400;
+  border-right:1px dashed #e0b400;pointer-events:none;display:none;z-index:3}}
+#hltag{{position:absolute;padding:1px 6px;border-radius:5px;background:#ffe14d;color:{down};font-size:12px;font-weight:700;
+  box-shadow:0 0 0 2px #ffd000;transform:translate(-50%,-100%);pointer-events:none;display:none;white-space:nowrap;z-index:4}}
 #err{{display:none;padding:16px;color:#c00;font-size:14px}}
 </style></head><body>
 <div id="top"><div id="head"><div id="tools"><button id="zout" type="button" aria-label="축소">−</button><button id="zin" type="button" aria-label="확대">+</button><button id="yr1" class="txt" type="button">1년</button><button id="all" class="txt" type="button">전체</button></div>
   <div id="legend"></div></div>
-  <div class="box" id="c1"></div></div>
+  <div class="box" id="c1"><div id="hlband"></div><div id="hltag"></div></div></div>
 <div class="box"><div id="c2"></div></div>
 <div id="err">차트 라이브러리를 불러오지 못했어요. 설정에서 '기존 차트'로 바꿔 보세요.</div>
 <script src="{LWC_URL}"></script>
@@ -186,7 +190,33 @@ html,body{{margin:0;padding:0;background:#fff;font-family:-apple-system,"Apple S
     const right = r.to, w = Math.max((r.to - r.from) * f, 5);   // 오른쪽(최근) 끝을 기준으로 확대·축소
     ts.setVisibleLogicalRange({{ from: right - w, to: right }}); syncNow();
   }};
-  showRange();
+  // ── 거래 내역에서 고른 거래: 그 구간으로 이동 + 매수~매도 구간 옅은 노랑, 매도 글자 노란 음영
+  const F = P.focus;
+  const placeHL = () => {{
+    if (!F) return;
+    const band = document.getElementById('hlband'), tag = document.getElementById('hltag'), ts = ch1.timeScale();
+    const xb = ts.timeToCoordinate(F.buy), xs = ts.timeToCoordinate(F.sell);
+    if (xb != null && xs != null) {{
+      band.style.display = 'block'; band.style.left = Math.min(xb, xs) + 'px'; band.style.width = Math.max(Math.abs(xs - xb), 2) + 'px';
+    }} else band.style.display = 'none';
+    const i = idx0.get(F.sell), y = i == null ? null : main.priceToCoordinate(P.h[i]);
+    if (xs != null && y != null) {{
+      tag.style.display = 'block'; tag.textContent = F.text; tag.style.left = xs + 'px'; tag.style.top = Math.max(y - 22, 18) + 'px';
+    }} else tag.style.display = 'none';
+  }};
+  const idx0 = new Map(T.map((t, i) => [t, i]));
+  const showFocus = () => {{
+    const ib = idx0.get(F.buy), is_ = idx0.get(F.sell);
+    if (ib == null || is_ == null) {{ showRange(); return; }}
+    const pad = Math.max(Math.round((is_ - ib) * 0.6), 30);
+    ch1.timeScale().setVisibleLogicalRange({{ from: ib - pad, to: is_ + pad }}); syncNow();
+  }};
+  if (F) {{
+    showFocus();
+    ch1.timeScale().subscribeVisibleLogicalRangeChange(() => requestAnimationFrame(placeHL));
+    new ResizeObserver(() => requestAnimationFrame(placeHL)).observe(document.getElementById('c1'));
+    setTimeout(placeHL, 60); setTimeout(placeHL, 400);
+  }} else showRange();
   document.getElementById('yr1').addEventListener('click', showRange);
   document.getElementById('all').addEventListener('click', () => {{ ch1.timeScale().fitContent(); syncNow(); }});
   document.getElementById('zin').addEventListener('click', () => zoom(0.6));

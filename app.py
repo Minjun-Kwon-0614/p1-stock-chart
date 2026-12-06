@@ -42,7 +42,7 @@ build_html = chart_lwc.build_html
 
 # 버전 표시: 버전 1 정리(2026-12-05) 이후 수정은 P1_ver1_r1, P1_ver1_r2 … 로 올림 (REV_N을 1씩)
 VERSION = "ver1"
-REV_N = 14                 # 0 = 버전 1 정리본, 이후 업데이트마다 +1
+REV_N = 15                 # 0 = 버전 1 정리본, 이후 업데이트마다 +1
 REV = f"P1_{VERSION}" + (f"_r{REV_N}" if REV_N else "")      # 예: P1_ver1_r2
 
 st.set_page_config(page_title=REV, page_icon="📈", layout="wide")
@@ -933,14 +933,35 @@ if ss.view == "strat":
                         f"{grid}</div>", unsafe_allow_html=True)
             if r["open"]:
                 st.caption(f"끝날 때 보유 중: {r['open']['entry']:%Y-%m-%d} 매수, 마지막 종가 기준 {pct(r['open']['ret'])} (총수익률에 포함)")
+            # 거래 내역에서 고른 거래 (r15): 차트를 그 거래로 옮기고 매도 표시를 노랗게
+            tsel_key = f"tsel_{sid}_{r['label']}_{len(r['trades'])}_{S_['기간']}"
+            tt = None
+            focus_ = None
+            if len(r["trades"]):
+                tt = r["trades"].copy().iloc[::-1].reset_index(drop=True)      # 최근 거래가 위
+                sel_ = ss.get(tsel_key)
+                rows_ = []
+                try:
+                    sl = sel_["selection"] if sel_ else {}
+                    rows_ = list(sl.get("rows") or []) + [c[0] if isinstance(c, (list, tuple)) else c.get("row")
+                                                          for c in (sl.get("cells") or [])]
+                except Exception:
+                    rows_ = []
+                rows_ = [i for i in rows_ if isinstance(i, int) and 0 <= i < len(tt)]
+                if rows_:
+                    ft = tt.iloc[rows_[0]]
+                    focus_ = {"buy": f"{ft['매수일']:%Y-%m-%d}", "sell": f"{ft['매도일']:%Y-%m-%d}",
+                              "text": f"{ft['사유'] if ft['사유'] != '매도조건' else '매도'} {ft['수익률'] * 100:+.1f}%"}
             # 차트: 기간 가격 + 매수▲ 매도▼
             raw_ = ss.get("sim_raw", {}).get(sid)
             if raw_ is not None:
                 mk_ = []
                 for _, t in r["trades"].iterrows():
+                    sd_ = f"{t['매도일']:%Y-%m-%d}"
+                    hit = focus_ is not None and sd_ == focus_["sell"]
                     mk_.append({"time": f"{t['매수일']:%Y-%m-%d}", "position": "belowBar", "color": UP, "shape": "arrowUp", "text": "매수"})
-                    mk_.append({"time": f"{t['매도일']:%Y-%m-%d}", "position": "aboveBar", "color": DOWN, "shape": "arrowDown",
-                                "text": t["사유"] if t["사유"] != "매도조건" else "매도"})
+                    mk_.append({"time": sd_, "position": "aboveBar", "color": "#e0a800" if hit else DOWN, "shape": "arrowDown",
+                                "text": "" if hit else (t["사유"] if t["사유"] != "매도조건" else "매도")})
                 if r["open"]:
                     mk_.append({"time": f"{r['open']['entry']:%Y-%m-%d}", "position": "belowBar", "color": UP, "shape": "arrowUp", "text": "매수"})
                 mk_.sort(key=lambda d: d["time"])
@@ -950,32 +971,41 @@ if ss.view == "strat":
                                                                                   "below_ma", "golden", "dead")})[:4]
                 colors = {n: c for n, c in zip(ns, ["#ff8c00", "#2e7d32", "#9c27b0", "#607d8b"])}
                 med_ = float(raw_["Close"].tail(250).median())
+                if focus_:
+                    st.markdown(f"<div style='font-size:12.5px;background:#fff6c2;border:1px solid #ffd000;border-radius:7px;"
+                                f"padding:4px 8px;margin:4px 0'>선택한 거래: {focus_['buy']} 매수 → {focus_['sell']} "
+                                f"<b>{html.escape(focus_['text'])}</b> · 다시 누르면 선택 해제</div>", unsafe_allow_html=True)
                 html_, h_ = build_html(raw_, r["equity"].index[0], chart_type="캔들",
                                        mas={n: ind.sma(raw_["Close"], n) for n in ns}, ma_colors=colors,
                                        bb=None, ich=None, panels=["거래량"], lower={}, vol_ma=ind.sma(raw_["Volume"], 20),
-                                       log_y=False, up=UP, down=DOWN, main_h=360, pane_h=110, markers=mk_,
+                                       log_y=False, up=UP, down=DOWN, main_h=360, pane_h=110, markers=mk_, focus=focus_,
                                        prec=2 if r["target"]["m"] == "US" else (0 if med_ >= 1000 else 2 if med_ >= 1 else 4))
                 components.html(html_, height=h_ + 6)
+            if tt is not None:
+                tv = tt.copy()
+                tv["매수일"] = tv["매수일"].dt.strftime("%Y-%m-%d")
+                tv["매도일"] = tv["매도일"].dt.strftime("%Y-%m-%d")
+                tv["수익률"] = (tv["수익률"] * 100).round(2)
+                tv = tv.rename(columns={"수익률": "수익률(%)"})
+                st.markdown("**거래 내역** <span style='color:gray;font-size:12px'>최근 거래가 위 · 줄을 누르면 위 차트에 표시</span>",
+                            unsafe_allow_html=True)
+                pdig = 2 if r["target"]["m"] == "US" or float(tv["매수가"].median()) < 1000 else 0
+                tint = lambda v: f"color: {UP}; font-weight: 600" if v > 0 else (f"color: {DOWN}; font-weight: 600" if v < 0 else "")
+                try:                                       # 수익률 글자색: 이익 빨강, 손실 파랑
+                    sty = tv.style.map(tint, subset=["수익률(%)"])
+                except AttributeError:                     # 예전 pandas
+                    sty = tv.style.applymap(tint, subset=["수익률(%)"])
+                sty = sty.format({"매수가": f"{{:,.{pdig}f}}", "매도가": f"{{:,.{pdig}f}}", "수익률(%)": "{:+.2f}"})
+                kw_ = dict(hide_index=True, height=min(38 + 35 * len(tv), 360), key=tsel_key, on_select="rerun")
+                try:                                       # 칸을 눌러도, 줄을 눌러도 선택 (single-cell은 새 Streamlit)
+                    st.dataframe(sty, selection_mode=["single-cell", "single-row"], **kw_)
+                except Exception:
+                    st.dataframe(sty, selection_mode="single-row", **kw_)
+            else:
+                st.info("이 기간에는 매수 조건이 맞은 날이 없었어요. 조건이나 기간을 바꿔 보세요.")
             st.markdown("**자산 변화** <span style='color:gray;font-size:12px'>기법 vs 처음에 사서 계속 보유</span>",
                         unsafe_allow_html=True)
             st.line_chart(pd.DataFrame({"기법": r["equity"], "단순보유": r["bh"]}), height=220, color=[UP, "#9aa0a6"])
-            if len(r["trades"]):
-                tt = r["trades"].copy()
-                tt["매수일"] = tt["매수일"].dt.strftime("%Y-%m-%d")
-                tt["매도일"] = tt["매도일"].dt.strftime("%Y-%m-%d")
-                tt["수익률"] = (tt["수익률"] * 100).round(2)
-                tt = tt.rename(columns={"수익률": "수익률(%)"}).iloc[::-1]
-                st.markdown("**거래 내역** <span style='color:gray;font-size:12px'>최근 거래가 위</span>", unsafe_allow_html=True)
-                pdig = 2 if r["target"]["m"] == "US" or float(tt["매수가"].median()) < 1000 else 0
-                tint = lambda v: f"color: {UP}; font-weight: 600" if v > 0 else (f"color: {DOWN}; font-weight: 600" if v < 0 else "")
-                try:                                       # 수익률 글자색: 이익 빨강, 손실 파랑
-                    sty = tt.style.map(tint, subset=["수익률(%)"])
-                except AttributeError:                     # 예전 pandas
-                    sty = tt.style.applymap(tint, subset=["수익률(%)"])
-                sty = sty.format({"매수가": f"{{:,.{pdig}f}}", "매도가": f"{{:,.{pdig}f}}", "수익률(%)": "{:+.2f}"})
-                st.dataframe(sty, hide_index=True, height=min(38 + 35 * len(tt), 360))
-            else:
-                st.info("이 기간에는 매수 조건이 맞은 날이 없었어요. 조건이나 기간을 바꿔 보세요.")
             st.caption("과거 결과는 미래 수익을 보장하지 않아요. 숫자를 여러 번 바꿔 가장 좋은 결과를 고르면 과거에만 맞는 "
                        "기법이 되기 쉬우니, 다른 종목·기간에서도 비슷한지 확인해 보세요.")
     st.stop()
