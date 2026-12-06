@@ -39,7 +39,13 @@ BLOCKS = {
     "new_low":       ("N일 신저가 이탈", [("n", "기간(일)", 20, 5, 1000, 1)], "종가가 직전 {n}일 최저가 이탈"),
     "chg_up":        ("하루 상승률 이상", [("x", "상승률(%)", 5.0, 0.1, 30.0, 0.1)], "하루 +{x}% 이상 상승"),
     "chg_down":      ("하루 하락률 이상", [("x", "하락률(%)", 5.0, 0.1, 30.0, 0.1)], "하루 −{x}% 이상 하락"),
+    # ---- 내 기법 (민준이 설명하면 규칙을 채워 넣는 블록)
+    "my1":           ("[내 기법] 기법1 (TBD)", [], "기법1 (TBD)"),
 }
+
+# 내 기법 블록: 화면의 조건 목록 맨 위에 보이고, 규칙이 아직 없으면(TBD) 항상 '안 맞음'으로 계산
+MY_BLOCKS = ["my1"]
+TBD_BLOCKS = {"my1"}
 
 
 def new_cond(t: str) -> dict:
@@ -111,6 +117,8 @@ def _cond_signal(df: pd.DataFrame, c: dict) -> pd.Series:
         return cl.pct_change() * 100 >= float(g("x"))
     if t == "chg_down":
         return cl.pct_change() * 100 <= -float(g("x"))
+    if t == "my1":            # 기법1: 아직 규칙 미정 (TBD) → 항상 False
+        return pd.Series(False, index=df.index)
     return pd.Series(False, index=df.index)
 
 

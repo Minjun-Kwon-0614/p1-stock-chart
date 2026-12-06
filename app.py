@@ -42,7 +42,7 @@ build_html = chart_lwc.build_html
 
 # 버전 표시: 버전 1 정리(2026-12-05) 이후 수정은 P1_ver1_r1, P1_ver1_r2 … 로 올림 (REV_N을 1씩)
 VERSION = "ver1"
-REV_N = 5                 # 0 = 버전 1 정리본, 이후 업데이트마다 +1
+REV_N = 6                 # 0 = 버전 1 정리본, 이후 업데이트마다 +1
 REV = f"P1_{VERSION}" + (f"_r{REV_N}" if REV_N else "")      # 예: P1_ver1_r2
 
 st.set_page_config(page_title=REV, page_icon="📈", layout="wide")
@@ -736,7 +736,7 @@ if ss.view == "strat":
 
     dirty_box = st.container(key="top_strat")
     before = json.dumps(strat, sort_keys=True, ensure_ascii=False)
-    BLOCK_TYPES = list(bt.BLOCKS)
+    BLOCK_TYPES = bt.MY_BLOCKS + [t for t in bt.BLOCKS if t not in bt.MY_BLOCKS]   # 내 기법을 맨 위에
 
     def cond_editor(side: str, title: str, logic_default: str):
         grp = strat[side]
@@ -750,6 +750,8 @@ if ss.view == "strat":
             with st.container(border=True, key=K(f"c_{c['id']}")):
                 with hrow():
                     st.markdown(f"<span style='font-size:14px'>{html.escape(bt.describe(c))}</span>", unsafe_allow_html=True)
+                if c["type"] in bt.TBD_BLOCKS:
+                    st.caption("아직 규칙을 정하는 중인 기법이에요. 지금은 항상 '조건 안 맞음'으로 계산돼서 이 조건만으로는 거래가 생기지 않아요.")
                     if st.button("✕", key=K(f"del_{c['id']}"), help="이 조건 빼기"):
                         grp["conds"] = [x for x in grp["conds"] if x["id"] != c["id"]]
                         continue
