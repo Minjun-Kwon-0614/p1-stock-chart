@@ -42,7 +42,7 @@ build_html = chart_lwc.build_html
 
 # 버전 표시: 버전 1 정리(2026-12-05) 이후 수정은 P1_ver1_r1, P1_ver1_r2 … 로 올림 (REV_N을 1씩)
 VERSION = "ver1"
-REV_N = 6                 # 0 = 버전 1 정리본, 이후 업데이트마다 +1
+REV_N = 7                 # 0 = 버전 1 정리본, 이후 업데이트마다 +1
 REV = f"P1_{VERSION}" + (f"_r{REV_N}" if REV_N else "")      # 예: P1_ver1_r2
 
 st.set_page_config(page_title=REV, page_icon="📈", layout="wide")
@@ -736,7 +736,7 @@ if ss.view == "strat":
 
     dirty_box = st.container(key="top_strat")
     before = json.dumps(strat, sort_keys=True, ensure_ascii=False)
-    BLOCK_TYPES = bt.MY_BLOCKS + [t for t in bt.BLOCKS if t not in bt.MY_BLOCKS]   # 내 기법을 맨 위에
+    BLOCK_TYPES = list(bt.BLOCKS)
 
     def cond_editor(side: str, title: str, logic_default: str):
         grp = strat[side]
@@ -745,13 +745,12 @@ if ss.view == "strat":
                                   default="모두 만족" if grp.get("logic", logic_default) == "and" else "하나라도",
                                   label_visibility="collapsed")
         grp["logic"] = "and" if (lg or "모두 만족") == "모두 만족" else "or"
+        grp["conds"] = [c for c in grp["conds"] if c.get("type") in bt.BLOCKS]   # 없어진 블록(r6 기법1 등)은 정리
         for c in list(grp["conds"]):
             name, params, _ = bt.BLOCKS[c["type"]]
             with st.container(border=True, key=K(f"c_{c['id']}")):
                 with hrow():
                     st.markdown(f"<span style='font-size:14px'>{html.escape(bt.describe(c))}</span>", unsafe_allow_html=True)
-                if c["type"] in bt.TBD_BLOCKS:
-                    st.caption("아직 규칙을 정하는 중인 기법이에요. 지금은 항상 '조건 안 맞음'으로 계산돼서 이 조건만으로는 거래가 생기지 않아요.")
                     if st.button("✕", key=K(f"del_{c['id']}"), help="이 조건 빼기"):
                         grp["conds"] = [x for x in grp["conds"] if x["id"] != c["id"]]
                         continue
@@ -777,36 +776,50 @@ if ss.view == "strat":
     tab_set, tab_run = st.tabs(["⚙️ 설정", "▶ 실행"])
     with tab_set:
         strat["name"] = (st.text_input("기법 이름", value=strat["name"], key=K("name")).strip() or strat["name"])[:30]
-        cond_editor("buy", "언제 사나 (매수 조건)", "and")
-        st.caption("그날 종가 기준으로 조건이 맞으면 다음 거래일에 사요.")
-        cond_editor("sell", "언제 파나 (매도 조건)", "or")
-        st.caption("보유 중 조건이 맞으면 다음 거래일에 팔아요. 매도 조건이 없으면 안전장치로만 팔아요.")
-        st.markdown("**안전장치** <span style='color:gray;font-size:12px'>0이면 사용 안 함</span>", unsafe_allow_html=True)
-        with hrow():
-            strat["stop"] = float(st.number_input("손절 (−%)", 0.0, 90.0, float(strat.get("stop", 0)), 0.5, key=K("stop")))
-            strat["take"] = float(st.number_input("익절 (+%)", 0.0, 1000.0, float(strat.get("take", 0)), 0.5, key=K("take")))
-            strat["max_hold"] = int(st.number_input("최대 보유(거래일)", 0, 2000, int(strat.get("max_hold", 0)), 1, key=K("hold")))
-        st.markdown("**매매 설정**")
-        fill = st.segmented_control("체결 시점", ["다음날 시가", "다음날 종가"], key=K("fill"),
-                                    default="다음날 시가" if strat.get("fill", "next_open") == "next_open" else "다음날 종가")
-        strat["fill"] = "next_close" if fill == "다음날 종가" else "next_open"
-        with hrow():
-            strat["capital"] = int(st.number_input("시작 금액(원·달러)", 1, 10**12, int(strat.get("capital", 10_000_000)),
-                                                   1_000_000, key=K("cap")))
-            mode = st.segmented_control("1회 매수", ["전액", "정해진 금액"], key=K("size"),
-                                        default="전액" if strat.get("size_mode", "all") == "all" else "정해진 금액")
-            strat["size_mode"] = "amount" if mode == "정해진 금액" else "all"
-        if strat["size_mode"] == "amount":
-            strat["size_amount"] = int(st.number_input("1회 매수 금액", 1, 10**12, int(strat.get("size_amount", 1_000_000)),
-                                                       100_000, key=K("amt")))
-        with hrow():
-            strat["fee"] = float(st.number_input("수수료(%·편도)", 0.0, 5.0, float(strat.get("fee", 0.015)), 0.005,
-                                                 format="%.3f", key=K("fee")))
-            strat["tax"] = float(st.number_input("세금(%·매도)", 0.0, 5.0, float(strat.get("tax", 0.2)), 0.01,
-                                                 format="%.2f", key=K("tax")))
-            strat["slip"] = float(st.number_input("슬리피지(%)", 0.0, 5.0, float(strat.get("slip", 0.05)), 0.01,
-                                                  format="%.2f", key=K("slip")))
-        st.caption("세금 기본값 0.20%는 예시예요. 시장·연도마다 다르니 맞는 값으로 바꿔 쓰세요. 코인·미국 주식은 0으로 두면 돼요.")
+        KINDS = ["custom"] + list(bt.PRESETS)
+        kind_label = lambda k: "직접 조합 (조건을 골라서 만들기)" if k == "custom" else f"내 기법 · {bt.PRESETS[k]['name']}"
+        cur_kind = strat.get("kind", "custom") if strat.get("kind", "custom") in KINDS else "custom"
+        strat["kind"] = st.selectbox("기법 종류", KINDS, index=KINDS.index(cur_kind), format_func=kind_label, key=K("kind"))
+        preset = bt.PRESETS.get(strat["kind"])
+        if preset:                                    # 내 기법: 조건·안전장치·매매 설정이 기법 안에 다 들어 있음
+            with st.container(border=True):
+                st.markdown(f"**{html.escape(preset['name'])}**" + (" <span style='color:#e0323c;font-size:12px'>규칙 정하는 중</span>"
+                            if preset.get("tbd") else ""), unsafe_allow_html=True)
+                for line in preset["desc"]:
+                    st.markdown(f"<div style='font-size:14px;line-height:1.6'>• {html.escape(line)}</div>", unsafe_allow_html=True)
+            st.caption("내 기법은 매수·매도 조건, 안전장치, 매매 설정이 기법 안에 정해져 있어서 따로 설정할 게 없어요. "
+                       "▶ 실행에서 종목과 기간만 고르면 돼요.")
+        else:
+            cond_editor("buy", "언제 사나 (매수 조건)", "and")
+            st.caption("그날 종가 기준으로 조건이 맞으면 다음 거래일에 사요.")
+            cond_editor("sell", "언제 파나 (매도 조건)", "or")
+            st.caption("보유 중 조건이 맞으면 다음 거래일에 팔아요. 매도 조건이 없으면 안전장치로만 팔아요.")
+            st.markdown("**안전장치** <span style='color:gray;font-size:12px'>0이면 사용 안 함</span>", unsafe_allow_html=True)
+            with hrow():
+                strat["stop"] = float(st.number_input("손절 (−%)", 0.0, 90.0, float(strat.get("stop", 0)), 0.5, key=K("stop")))
+                strat["take"] = float(st.number_input("익절 (+%)", 0.0, 1000.0, float(strat.get("take", 0)), 0.5, key=K("take")))
+                strat["max_hold"] = int(st.number_input("최대 보유(거래일)", 0, 2000, int(strat.get("max_hold", 0)), 1, key=K("hold")))
+            st.markdown("**매매 설정**")
+            fill = st.segmented_control("체결 시점", ["다음날 시가", "다음날 종가"], key=K("fill"),
+                                        default="다음날 시가" if strat.get("fill", "next_open") == "next_open" else "다음날 종가")
+            strat["fill"] = "next_close" if fill == "다음날 종가" else "next_open"
+            with hrow():
+                strat["capital"] = int(st.number_input("시작 금액(원·달러)", 1, 10**12, int(strat.get("capital", 10_000_000)),
+                                                       1_000_000, key=K("cap")))
+                mode = st.segmented_control("1회 매수", ["전액", "정해진 금액"], key=K("size"),
+                                            default="전액" if strat.get("size_mode", "all") == "all" else "정해진 금액")
+                strat["size_mode"] = "amount" if mode == "정해진 금액" else "all"
+            if strat["size_mode"] == "amount":
+                strat["size_amount"] = int(st.number_input("1회 매수 금액", 1, 10**12, int(strat.get("size_amount", 1_000_000)),
+                                                           100_000, key=K("amt")))
+            with hrow():
+                strat["fee"] = float(st.number_input("수수료(%·편도)", 0.0, 5.0, float(strat.get("fee", 0.015)), 0.005,
+                                                     format="%.3f", key=K("fee")))
+                strat["tax"] = float(st.number_input("세금(%·매도)", 0.0, 5.0, float(strat.get("tax", 0.2)), 0.01,
+                                                     format="%.2f", key=K("tax")))
+                strat["slip"] = float(st.number_input("슬리피지(%)", 0.0, 5.0, float(strat.get("slip", 0.05)), 0.01,
+                                                      format="%.2f", key=K("slip")))
+            st.caption("세금 기본값 0.20%는 예시예요. 시장·연도마다 다르니 맞는 값으로 바꿔 쓰세요. 코인·미국 주식은 0으로 두면 돼요.")
 
     if json.dumps(strat, sort_keys=True, ensure_ascii=False) != before:     # 설정이 바뀌면 이전 결과는 지움
         ss.get("sim_results", {}).pop(sid, None)
@@ -858,7 +871,9 @@ if ss.view == "strat":
                 yrs = {"1년": 1, "3년": 3, "5년": 5, "10년": 10}.get(per)
                 start_ = raw_.index[-1] - pd.DateOffset(years=yrs) if yrs else raw_.index[0]
                 try:
-                    r = bt.run(raw_, strat, start=start_, fractional=(m_ == "COIN"))
+                    r = bt.run(raw_, bt.effective(strat), start=start_, fractional=(m_ == "COIN"))
+                    if bt.PRESETS.get(strat.get("kind"), {}).get("tbd"):
+                        st.warning("이 내 기법은 아직 규칙이 정해지지 않아서 거래가 생기지 않아요.")
                     r["label"] = f"{target['n']} · {per}"
                     r["target"], r["src"], r["per"] = target, src_, per
                     ss.setdefault("sim_results", {})[sid] = r
@@ -896,7 +911,8 @@ if ss.view == "strat":
                 if r["open"]:
                     mk_.append({"time": f"{r['open']['entry']:%Y-%m-%d}", "position": "belowBar", "color": UP, "shape": "arrowUp", "text": "매수"})
                 mk_.sort(key=lambda d: d["time"])
-                ns = sorted({int(c.get(p)) for g in ("buy", "sell") for c in strat[g]["conds"]
+                eff_ = bt.effective(strat)
+                ns = sorted({int(c.get(p)) for g in ("buy", "sell") for c in eff_[g]["conds"]
                              for p in ("n", "a", "b") if p in c and c["type"] in ("ma_cross_up", "ma_cross_down", "above_ma",
                                                                                   "below_ma", "golden", "dead")})[:4]
                 colors = {n: c for n, c in zip(ns, ["#ff8c00", "#2e7d32", "#9c27b0", "#607d8b"])}

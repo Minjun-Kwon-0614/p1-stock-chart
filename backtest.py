@@ -39,13 +39,44 @@ BLOCKS = {
     "new_low":       ("N일 신저가 이탈", [("n", "기간(일)", 20, 5, 1000, 1)], "종가가 직전 {n}일 최저가 이탈"),
     "chg_up":        ("하루 상승률 이상", [("x", "상승률(%)", 5.0, 0.1, 30.0, 0.1)], "하루 +{x}% 이상 상승"),
     "chg_down":      ("하루 하락률 이상", [("x", "하락률(%)", 5.0, 0.1, 30.0, 0.1)], "하루 −{x}% 이상 하락"),
-    # ---- 내 기법 (민준이 설명하면 규칙을 채워 넣는 블록)
-    "my1":           ("[내 기법] 기법1 (TBD)", [], "기법1 (TBD)"),
 }
 
-# 내 기법 블록: 화면의 조건 목록 맨 위에 보이고, 규칙이 아직 없으면(TBD) 항상 '안 맞음'으로 계산
-MY_BLOCKS = ["my1"]
-TBD_BLOCKS = {"my1"}
+# ---------------------------------------------------------------- 내 기법 (통째로 정해진 기법)
+# 기법 화면에서 '기법 종류'로 고르면, 매수·매도 조건·안전장치·매매 설정이 모두 여기 정의대로 적용된다.
+# 규칙을 정하면 strategy 안의 조건·설정을 채우고 tbd를 False로 바꾼다.
+PRESETS = {
+    "my1": {
+        "name": "기법1 (TBD)",
+        "tbd": True,
+        "desc": [
+            "아직 규칙을 정하는 중인 기법이에요.",
+            "매수 조건: (정해지면 여기에 설명)",
+            "매도 조건: (정해지면 여기에 설명)",
+            "안전장치: (정해지면 여기에 설명)",
+            "매매 설정: (정해지면 여기에 설명)",
+        ],
+        "strategy": {
+            "buy": {"logic": "and", "conds": []},     # 규칙 미정 → 매수 신호 없음
+            "sell": {"logic": "or", "conds": []},
+            "stop": 0.0, "take": 0.0, "max_hold": 0,
+            "fill": "next_open", "capital": 10_000_000, "size_mode": "all", "size_amount": 1_000_000,
+            "fee": 0.015, "tax": 0.20, "slip": 0.05,
+        },
+    },
+}
+
+
+def effective(s: dict) -> dict:
+    """실제로 계산에 쓸 설정. 내 기법을 고른 경우 그 기법의 정의를 그대로 씀."""
+    p = PRESETS.get(s.get("kind", "custom"))
+    if not p:
+        return s
+    return {**s, **json_copy(p["strategy"])}
+
+
+def json_copy(d):
+    import json
+    return json.loads(json.dumps(d))
 
 
 def new_cond(t: str) -> dict:
@@ -60,7 +91,7 @@ def describe(c: dict) -> str:
 
 def new_strategy(n: int) -> dict:
     return {
-        "id": uuid.uuid4().hex[:8], "name": f"기법 {n}",
+        "id": uuid.uuid4().hex[:8], "name": f"기법 {n}", "kind": "custom",
         "buy": {"logic": "and", "conds": [new_cond("ma_cross_up")]},
         "sell": {"logic": "or", "conds": [new_cond("ma_cross_down")]},
         "stop": 10.0, "take": 0.0, "max_hold": 0,
@@ -70,6 +101,9 @@ def new_strategy(n: int) -> dict:
 
 
 def summary(s: dict) -> str:
+    p = PRESETS.get(s.get("kind", "custom"))
+    if p:
+        return f"내 기법 · {p['name']}"
     b, se = len(s["buy"]["conds"]), len(s["sell"]["conds"])
     extra = []
     if s.get("stop"):
@@ -117,8 +151,6 @@ def _cond_signal(df: pd.DataFrame, c: dict) -> pd.Series:
         return cl.pct_change() * 100 >= float(g("x"))
     if t == "chg_down":
         return cl.pct_change() * 100 <= -float(g("x"))
-    if t == "my1":            # 기법1: 아직 규칙 미정 (TBD) → 항상 False
-        return pd.Series(False, index=df.index)
     return pd.Series(False, index=df.index)
 
 
