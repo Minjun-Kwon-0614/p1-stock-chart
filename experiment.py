@@ -64,8 +64,19 @@ def signal_strategy(df: pd.DataFrame, buy: pd.Series, sell: pd.Series, costs: di
             "capital": 10_000_000, "size_mode": "all", **costs}
 
 
-def run(df: pd.DataFrame, techs: list[tuple[str, dict]], *, start, max_size: int = 3, sort: str = "ret",
-        min_trades: int = 5, fractional: bool = False, costs: dict | None = None, progress=None) -> dict:
+def _next_true(M: np.ndarray) -> np.ndarray:
+    """규칙 × 날짜 bool → 각 날짜 이후(포함) 처음 True인 날 (없으면 T). 열 하나 더(T)."""
+    nb, T = M.shape
+    idx = np.where(M, np.arange(T, dtype=np.int32)[None, :], T).astype(np.int32)
+    nxt = np.minimum.accumulate(idx[:, ::-1], axis=1)[:, ::-1]
+    return np.concatenate([nxt, np.full((nb, 1), T, np.int32)], axis=1).astype(np.int16 if T < 32000 else np.int32)
+
+
+def run(df: pd.DataFrame, techs: list[tuple[str, dict]], *, start, max_size: int = 3, min_trades: int = 5,
+        fractional: bool = False, costs: dict | None = None, progress=None, top_n: int = 30) -> dict:
+    """progress(진행률 0~1, 글자) 를 수시로 부른다."""
+    import time as _t
+    t0 = _t.time()
     costs = costs or DEFAULT_COSTS
     idx = df.index
     lo = int(idx.searchsorted(pd.Timestamp(start)))
@@ -75,94 +86,137 @@ def run(df: pd.DataFrame, techs: list[tuple[str, dict]], *, start, max_size: int
         raise ValueError("실험 기간 데이터가 너무 적어요.")
     n = len(techs)
 
-    # 1) 기법별 의견 (보유 중 = 매수 의견)
+    # 1) 기법별 의견 (오늘 종가 시점 의견 = 내일 보유 여부)
     Hm = np.zeros((T, n), bool)
     for j, (_, s) in enumerate(techs):
         if progress:
-            progress(0.15 * j / n, f"기법 {LETTERS[j]} 계산 중…")
+            progress(0.05 * j / n, f"기법 {LETTERS[j]} 계산 중…")
         Hm[:, j] = bt.run(df, s, start=days[0], fractional=fractional)["held"].to_numpy(bool)
-    # 기법은 오늘 종가에 정한 대로 내일 시가부터 보유하므로, '오늘 종가 시점의 의견' = 내일 보유 여부
     Hm = np.vstack([Hm[1:], Hm[-1:]])
 
-    # 2) 매수 규칙·매도 규칙 신호 (규칙 × 날짜)
+    # 2) 매수 규칙·매도 규칙 → '다음 신호일' 표
     R = rules(n, max_size)
-    buyM = np.stack([Hm[:, list(g)].sum(1) >= k for g, k in R])          # 매수 의견 k개 이상
-    sellM = np.stack([(~Hm[:, list(g)]).sum(1) >= k for g, k in R])      # 매도 의견 k개 이상
     nb = len(R)
+    buyM = np.stack([Hm[:, list(g)].sum(1) >= k for g, k in R])
+    sellM = np.stack([(~Hm[:, list(g)]).sum(1) >= k for g, k in R])
+    NB, NS = _next_true(buyM), _next_true(sellM)
     O = df["Open"].to_numpy(float)[lo:]
     C = df["Close"].to_numpy(float)[lo:]
-    cb, cs = (1 + costs["slip"] / 100) * (1 + costs["fee"] / 100), (1 - costs["slip"] / 100) * (1 - (costs["fee"] + costs["tax"]) / 100)
+    cb = (1 + costs["slip"] / 100) * (1 + costs["fee"] / 100)
+    cs = (1 - costs["slip"] / 100) * (1 - (costs["fee"] + costs["tax"]) / 100)
+    O_next = np.append(O[1:], O[-1])                # 신호일 d → 체결가 = d+1일 시가
+    P = nb * nb
 
-    # 3) 모든 (매수 규칙, 매도 규칙) 쌍을 한꺼번에 날짜 순으로 진행
-    shape = (nb, nb)
-    f32 = np.float32
-    pos = np.zeros(shape, bool)
-    entry = np.ones(shape, f32)
-    closed = np.ones(shape, f32)
-    ntr = np.zeros(shape, np.int32)
-    nwin = np.zeros(shape, np.int32)
-    held = np.zeros(shape, np.int32)
-    peak = np.ones(shape, f32)
-    mdd = np.zeros(shape, f32)
-    O32, C32 = O.astype(f32), C.astype(f32)
-    cb, cs = f32(cb), f32(cs)
-    step = max(T // 40, 1)
-    for d in range(T - 1):
-        if progress and d % step == 0:
-            progress(0.15 + 0.8 * d / T, f"조합 {nb * nb:,}개 계산 중… {days[d]:%Y-%m}")
-        b = buyM[:, d][:, None]
-        s_ = sellM[:, d][None, :]
-        px = O32[d + 1]
-        ex_ = pos & s_
-        if ex_.any():
-            mult = px * cs / (entry * cb)
-            closed = np.where(ex_, closed * mult, closed)
-            ntr += ex_
-            nwin += ex_ & (mult > 1)
-        en = ~pos & b
-        entry = np.where(en, px, entry)
-        pos = (pos & ~ex_) | en
-        held += pos
-        cur = closed * np.where(pos, C32[d + 1] * cs / (entry * cb), f32(1))
-        np.maximum(peak, cur, out=peak)
-        np.minimum(mdd, cur / peak - 1, out=mdd)
-    final = closed * np.where(pos, C[-1] * cs / (entry * cb), 1.0)
-    ret = final - 1
-    win = np.where(ntr > 0, nwin / np.maximum(ntr, 1), np.nan)
-    expo = held / max(T - 1, 1)
+    # 3) 거래 단위로 점프하며 계산 (모든 쌍을 묶음별로 동시에)
+    W = T + 1
+    NBf = NB.astype(np.int32).ravel()                # 1차원으로 펴서 빠르게 꺼내기: [규칙 * W + 날짜]
+    NSf = NS.astype(np.int32).ravel()
+    lim = np.int32(T - 1)
+    chunk_b = max(1, min(nb, 1_000_000 // nb))       # 한 번에 계산할 매수 규칙 수
+    ret_all = np.empty(P, np.float32)
+    win_all = np.full(P, np.nan, np.float32)
+    ntr_all = np.zeros(P, np.int32)
+    done_pairs = 0
+    t_start = _t.time()
+    for b0 in range(0, nb, chunk_b):
+        b1 = min(nb, b0 + chunk_b)
+        m = (b1 - b0) * nb
+        boff = np.repeat(np.arange(b0, b1, dtype=np.int32) * W, nb)      # 매수 규칙 시작 위치
+        soff = np.tile(np.arange(nb, dtype=np.int32) * W, b1 - b0)       # 매도 규칙 시작 위치
+        logc = np.zeros(m)                            # 누적 수익 (로그)
+        ntr = np.zeros(m, np.int32)
+        nwin = np.zeros(m, np.int32)
+        act = np.arange(m, dtype=np.int32)
+        tpos = np.zeros(m, np.int32)
+        while act.size:
+            e = NBf[boff[act] + tpos[act]]           # 매수 신호일
+            keep = e < lim
+            if not keep.all():
+                act, e = act[keep], e[keep]
+                if not act.size:
+                    break
+            x = NSf[soff[act] + e + 1]               # 매도 신호일
+            lin = np.log(O_next[e] * cb)
+            open_ = x >= lim
+            if open_.any():                          # 끝날 때까지 보유 → 마지막 종가로 평가하고 끝
+                logc[act[open_]] += np.log(C[-1] * cs) - lin[open_]
+                cl = ~open_
+                act, x, lin = act[cl], x[cl], lin[cl]
+            lm = np.log(O_next[x] * cs) - lin
+            logc[act] += lm
+            ntr[act] += 1
+            nwin[act] += lm > 0
+            tpos[act] = x + 1
+        sl = slice(b0 * nb, b1 * nb)
+        ret_all[sl] = np.exp(logc) - 1
+        ntr_all[sl] = ntr
+        win_all[sl] = np.where(ntr > 0, nwin / np.maximum(ntr, 1), np.nan)
+        done_pairs += m
+        if progress:
+            f = done_pairs / P
+            el = _t.time() - t_start
+            eta = el / f * (1 - f) if f > 0 else 0
+            progress(0.05 + 0.85 * f, f"조합 {done_pairs:,} / {P:,} ({f * 100:.0f}%) · 남은 시간 약 {_fmt_sec(eta)}")
 
-    # 4) 순위
-    flat_ret = ret.ravel()
-    if sort == "win":
-        key = np.where(ntr.ravel() >= min_trades, np.nan_to_num(win.ravel(), nan=-1), -2)
-        order = np.lexsort((-flat_ret, -key))
-    else:
-        order = np.argsort(-flat_ret, kind="stable")
-    top = []
-    for f in order[:30]:
-        i, j = divmod(int(f), nb)
-        top.append({"buy": rule_label(*R[i], "buy"), "sell": rule_label(*R[j], "sell"), "bi": i, "si": j,
-                    "ret": float(ret[i, j]), "win": None if np.isnan(win[i, j]) else float(win[i, j]),
-                    "n": int(ntr[i, j]), "mdd": float(mdd[i, j]), "expo": float(expo[i, j]),
-                    "single": len(R[i][0]) == 1 and R[i][0] == R[j][0]})
-    # 기법 단독 결과 (A 매수 의견 / A 매도 의견)
+    # 4) 순위 두 가지: 수익률 순 / 승률 순(거래 min_trades회 이상)
+    def top_by(order_idx):
+        return [divmod(int(f), nb) for f in order_idx[:top_n]]
+    k_ = min(top_n * 4, P)
+    cand = np.argpartition(-ret_all, k_ - 1)[:k_]
+    by_ret = top_by(cand[np.argsort(-ret_all[cand], kind="stable")])
+    wkey = np.where(ntr_all >= min_trades, np.nan_to_num(win_all, nan=-1), -2).astype(np.float64)
+    wkey = wkey * 1e4 + np.clip(ret_all, -0.99, 9e3) / 1e4     # 승률 같으면 수익률 높은 쪽
+    cand = np.argpartition(-wkey, k_ - 1)[:k_]
+    by_win = top_by(cand[np.argsort(-wkey[cand], kind="stable")])
+
+    # 5) 상위 조합은 시뮬레이션 엔진으로 다시 계산 (표·카드·차트는 이 값)
+    cache = {}
+    pairs = list(dict.fromkeys(by_ret + by_win))
+    for q, (i, j) in enumerate(pairs):
+        if progress and q % 5 == 0:
+            progress(0.9 + 0.1 * q / len(pairs), f"상위 조합 자세히 계산 중… {q}/{len(pairs)}")
+        bser, sser = pd.Series(buyM[i], index=days), pd.Series(sellM[j], index=days)
+        ex_ = bt.run(df, signal_strategy(df, bser, sser, costs), start=days[0], fractional=fractional)
+        cache[(i, j)] = ex_
+
+    def rows(lst, key):
+        out = []
+        for i, j in lst:
+            st_ = cache[(i, j)]["stats"]
+            out.append({"buy": rule_label(*R[i], "buy"), "sell": rule_label(*R[j], "sell"), "bi": i, "si": j,
+                        "ret": float(st_["총수익률"]), "win": st_["승률"], "n": int(st_["거래횟수"]),
+                        "mdd": float(st_["최대낙폭"]), "expo": float(st_["보유비중"]), "hold": st_["평균보유일"]})
+        if key == "ret":
+            out.sort(key=lambda r: -r["ret"])
+        else:
+            out.sort(key=lambda r: (-(r["win"] if r["n"] >= min_trades and r["win"] is not None else -1), -r["ret"]))
+        return out
+
+    top_ret, top_win = rows(by_ret, "ret"), rows(by_win, "win")
     singles = []
     for j in range(n):
         ri = R.index(((j,), 1))
-        singles.append({"tech": LETTERS[j], "ret": float(ret[ri, ri]),
-                        "win": None if np.isnan(win[ri, ri]) else float(win[ri, ri]), "n": int(ntr[ri, ri])})
-
-    # 5) 1등 조합을 엔진으로 다시 계산 (자세한 결과·차트용)
-    best = top[0]
-    bser = pd.Series(buyM[best["bi"]], index=days)
-    sser = pd.Series(sellM[best["si"]], index=days)
-    exact = bt.run(df, signal_strategy(df, bser, sser, costs), start=days[0], fractional=fractional)
-    hold = exact["stats"]["평균보유일"] or 20
+        f = ri * nb + ri
+        singles.append({"tech": LETTERS[j], "ret": float(ret_all[f]),
+                        "win": None if np.isnan(win_all[f]) else float(win_all[f]), "n": int(ntr_all[f])})
+    best_r, best_w = top_ret[0], top_win[0]
     if progress:
-        progress(1.0, "완료")
+        progress(1.0, f"완료 · {_fmt_sec(_t.time() - t0)} 걸림")
     return {
-        "top": top, "singles": singles, "n_cand": nb * nb, "n_rules": nb, "letters": [LETTERS[j] for j in range(n)],
-        "per": f"{days[0]:%Y-%m-%d} ~ {days[-1]:%Y-%m-%d}", "bh": float(C[-1] / C[0] - 1),
-        "rand_win": random_win(O, hold, costs), "rand_hold": int(round(hold)),
-        "best_exact": exact, "best_sig": (bser, sser), "sort": sort, "min_trades": min_trades,
+        "top_ret": top_ret, "top_win": top_win, "singles": singles, "n_cand": P, "n_rules": nb,
+        "letters": [LETTERS[j] for j in range(n)], "per": f"{days[0]:%Y-%m-%d} ~ {days[-1]:%Y-%m-%d}",
+        "bh": float(C[-1] / C[0] - 1), "min_trades": min_trades, "secs": _t.time() - t0,
+        "exact_ret": cache[(best_r["bi"], best_r["si"])], "exact_win": cache[(best_w["bi"], best_w["si"])],
+        "rand_ret": random_win(O, best_r["hold"] or 20, costs), "rand_win": random_win(O, best_w["hold"] or 20, costs),
+        "hold_ret": int(round(best_r["hold"] or 20)), "hold_win": int(round(best_w["hold"] or 20)),
     }
+
+
+def _fmt_sec(s: float) -> str:
+    s = int(round(s))
+    return f"{s // 60}분 {s % 60}초" if s >= 60 else f"{s}초"
+
+
+def estimate_seconds(n_cand: int, n_days: int) -> float:
+    """대략적인 예상 시간 (작업 환경 측정: 조합×날짜당 약 5.6e-9초, 서버 여유분 1.5배)"""
+    return 3 + n_cand * n_days * 5.6e-9 * 1.5

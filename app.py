@@ -44,7 +44,7 @@ build_html = chart_lwc.build_html
 
 # 버전 표시: 버전 1 정리(2026-12-05) 이후 수정은 P1_ver1_r1, P1_ver1_r2 … 로 올림 (REV_N을 1씩)
 VERSION = "ver1"
-REV_N = 21                 # 0 = 버전 1 정리본, 이후 업데이트마다 +1
+REV_N = 22                 # 0 = 버전 1 정리본, 이후 업데이트마다 +1
 REV = f"P1_{VERSION}" + (f"_r{REV_N}" if REV_N else "")      # 예: P1_ver1_r2
 
 st.set_page_config(page_title=REV, page_icon="📈", layout="wide")
@@ -783,7 +783,7 @@ def tech_spec(key: str):
 
 def new_experiment(n: int) -> dict:
     return {"id": __import__("uuid").uuid4().hex[:8], "name": f"실험 {n}", "techs": [], "target": None,
-            "per": "전체", "size": 3, "sort": "ret"}
+            "per": "전체", "size": 3}
 
 
 if ss.view == "exp":
@@ -809,8 +809,8 @@ if ss.view == "exp":
         r = res_all.get(e_["id"])
         rt, rs, rc = "", "", ""
         if r:
-            v = r["best_exact"]["stats"]["총수익률"] if "best_exact" in r else 0.0
-            rt, rs, rc = f"{v * 100:+.1f}%", "1등 조합", ("u" if v > 0 else "d" if v < 0 else "z")
+            v = r["exact_ret"]["stats"]["총수익률"] if "exact_ret" in r else 0.0
+            rt, rs, rc = f"{v * 100:+.1f}%", "수익률 1등", ("u" if v > 0 else "d" if v < 0 else "z")
         tn = (e_.get("target") or {}).get("n", "종목 미정")
         rows.append({"k": e_["id"], "n": e_["name"], "c": "", "sub": f"기법 {len(e_.get('techs', []))}개 · {tn}",
                      "rt": rt, "rs": rs, "rc": rc})
@@ -871,20 +871,22 @@ if ss.view == "expx":
     exp["per"] = st.segmented_control("기간", PERS, default=exp.get("per") if exp.get("per") in PERS else "전체",
                                       key=K("per")) or exp.get("per", "전체")
     exp["size"] = int(st.segmented_control(
-        "매수·매도 조건 하나에 섞을 기법 수", [1, 2, 3], default=int(exp.get("size", 3)),
+        "매수·매도 조건 하나에 섞을 기법 수", [1, 2, 3, 4, 5], default=int(exp.get("size", 3)),
         format_func=lambda v: f"최대 {v}개", key=K("size")) or exp.get("size", 3))
     st.caption("예) 최대 3개면 '매수: A·C·E 중 2개 이상이 매수 의견일 때 / 매도: D·E·I 모두 매도 의견일 때' 같은 조건까지 "
                "모두 만들어서 돌려봐요. 1개면 'A로 사고 D로 팔기' 같은 조합만 봐요.")
-    SORTS = {"ret": "수익률 높은 순", "win": "승률 높은 순 (거래 5회 이상)"}
-    exp["sort"] = st.segmented_control("무엇이 가장 좋은 조합인지", list(SORTS), default=exp.get("sort", "ret"),
-                                       format_func=lambda k: SORTS[k], key=K("sort")) or exp.get("sort", "ret")
+    exp.pop("sort", None)                             # r22: 수익률 순·승률 순 둘 다 보여줌
     nT = len(exp["techs"])
     n_c = ex.count_candidates(nT, exp["size"])
     if json.dumps(exp, sort_keys=True, ensure_ascii=False) != before:
         save_lists()
     if nT:
-        st.caption(f"만들어질 조합: {n_c:,}개 (매수 조건 {int(round(n_c ** 0.5)):,}가지 × 매도 조건 {int(round(n_c ** 0.5)):,}가지)"
-                   + (" · 기간이 길면 1분 정도 걸릴 수 있어요" if n_c > 50_000 else ""))
+        n_days = {"3년": 750, "5년": 1250, "10년": 2500}.get(exp["per"], 7500)
+        est = ex.estimate_seconds(n_c, n_days)
+        st.caption(f"만들어질 조합: {n_c:,}개 (매수 조건 {int(round(n_c ** 0.5)):,}가지 × 매도 조건 {int(round(n_c ** 0.5)):,}가지) · "
+                   f"예상 시간 약 {ex._fmt_sec(est)}" + (" (기간 '전체'는 종목 상장 기간에 따라 달라요)" if exp["per"] == "전체" else ""))
+        if est > 60:
+            st.caption("⏳ 오래 걸리는 설정이에요. 계산 중에는 화면을 켜 둔 채 기다려 주세요 (화면이 꺼지면 연결이 끊겨 처음부터 다시 해야 할 수 있어요).")
     else:
         st.caption("기법을 골라 주세요.")
     if st.button("🧪 실험 실행", type="primary", key=K("go"), disabled=not (nT and exp.get("target"))):
@@ -900,10 +902,11 @@ if ss.view == "expx":
             if any(s_ is None for _, s_ in techs):
                 st.error("지워진 기법이 있어요. 기법을 다시 골라 주세요.")
             else:
-                bar = st.progress(0.0, text="계산 중…")
+                n_real = int((raw_.index >= start_).sum())
+                bar = st.progress(0.0, text=f"계산 시작 · 예상 시간 약 {ex._fmt_sec(ex.estimate_seconds(n_c, n_real))}")
                 try:
-                    r = ex.run(raw_, techs, start=start_, max_size=exp["size"], sort=exp["sort"],
-                               fractional=(t["m"] == "COIN"), progress=lambda f, txt: bar.progress(min(f, 1.0), text=txt))
+                    r = ex.run(raw_, techs, start=start_, max_size=exp["size"], fractional=(t["m"] == "COIN"),
+                               progress=lambda f, txt: bar.progress(min(max(f, 0.0), 1.0), text=txt))
                     r["target"], r["src"], r["raw"] = t, src_, raw_
                     r["names"] = {ex.LETTERS[i]: opts[k] for i, k in enumerate(exp["techs"])}
                     r["sig"] = json.dumps(exp, sort_keys=True, ensure_ascii=False)
@@ -913,56 +916,69 @@ if ss.view == "expx":
                 bar.empty()
 
     r = ss.get("exp_results", {}).get(eid)
-    if r and "best_exact" in r:
+    if r and "top_ret" in r:
         if r.get("sig") != json.dumps(exp, sort_keys=True, ensure_ascii=False):
             st.caption("⚠️ 설정을 바꿨어요. 아래는 이전 설정의 결과예요 — 다시 실행해 주세요.")
         pc = lambda v: "-" if v is None else f"{v * 100:+.1f}%"
         colr = lambda v: "#888" if not v else (UP if v > 0 else DOWN)
-        best = r["top"][0]
-        S_ = r["best_exact"]["stats"]
-        win_txt = "-" if S_["승률"] is None else f"{S_['승률'] * 100:.0f}%"
-        rw_txt = "-" if r["rand_win"] is None else f"{r['rand_win'] * 100:.0f}%"
-        st.markdown(
-            f"<div style='border:1px solid #e3e6e9;border-radius:10px;padding:10px 12px;margin:8px 0;line-height:1.65'>"
-            f"<div style='font-size:12.5px;color:#666'>{html.escape(r['target']['n'])} · {r['per']} · 조합 {r['n_cand']:,}개 중 1등 "
-            f"({'수익률' if r['sort'] == 'ret' else '승률'} 기준)</div>"
-            f"<div style='font-size:15px;margin-top:4px'>매수: <b>{html.escape(best['buy'])}</b> 매수 의견일 때</div>"
-            f"<div style='font-size:15px'>매도: <b>{html.escape(best['sell'])}</b> 매도 의견일 때</div>"
-            f"<div style='font-size:14px;margin-top:4px'>수익률 <b style='color:{colr(S_['총수익률'])}'>{pc(S_['총수익률'])}</b> · "
-            f"승률 <b>{win_txt}</b> · 거래 {S_['거래횟수']}회 · 최대낙폭 {pc(S_['최대낙폭'])}</div>"
-            f"<div style='font-size:12.5px;color:#555;margin-top:2px'>같은 기간 단순보유 {pc(r['bh'])} · "
-            f"아무 날이나 사서 {r['rand_hold']}거래일 들고 있었을 때 이긴 비율 {rw_txt}</div></div>",
-            unsafe_allow_html=True)
-        raw_ = r.get("raw")
-        if raw_ is not None:
-            tr_ = r["best_exact"]["trades"]
-            mk_ = []
-            for _, t_ in tr_.iterrows():
-                mk_.append({"time": f"{t_['매수일']:%Y-%m-%d}", "position": "belowBar", "color": UP, "shape": "arrowUp", "text": "매수"})
-                mk_.append({"time": f"{t_['매도일']:%Y-%m-%d}", "position": "aboveBar", "color": DOWN, "shape": "arrowDown", "text": "매도"})
-            if r["best_exact"]["open"]:
-                mk_.append({"time": f"{r['best_exact']['open']['entry']:%Y-%m-%d}", "position": "belowBar", "color": UP,
-                            "shape": "arrowUp", "text": "매수"})
-            mk_.sort(key=lambda d: d["time"])
-            med_ = float(raw_["Close"].tail(250).median())
-            html_, h_ = build_html(raw_, r["best_exact"]["equity"].index[0], chart_type="캔들", mas={}, ma_colors={},
-                                   bb=None, ich=None, panels=["거래량"], lower={}, vol_ma=ind.sma(raw_["Volume"], 20),
-                                   log_y=False, up=UP, down=DOWN, main_h=320, pane_h=90, markers=mk_,
-                                   prec=2 if r["target"]["m"] == "US" else (0 if med_ >= 1000 else 2 if med_ >= 1 else 4))
-            components.html(html_, height=h_ + 6)
-        st.markdown(f"**상위 {len(r['top'])}개 조합**", unsafe_allow_html=True)
-        tb = pd.DataFrame([{
-            "순위": i + 1, "매수 (매수 의견)": x["buy"], "매도 (매도 의견)": x["sell"],
-            "수익률(%)": round(x["ret"] * 100, 1), "승률(%)": None if x["win"] is None else round(x["win"] * 100),
-            "거래": x["n"], "최대낙폭(%)": round(x["mdd"] * 100, 1), "보유비중(%)": round(x["expo"] * 100),
-        } for i, x in enumerate(r["top"])])
-        tint = lambda v: f"color: {UP}; font-weight: 600" if v > 0 else (f"color: {DOWN}; font-weight: 600" if v < 0 else "")
-        try:
-            sty = tb.style.map(tint, subset=["수익률(%)"])
-        except AttributeError:
-            sty = tb.style.applymap(tint, subset=["수익률(%)"])
-        sty = sty.format({"수익률(%)": "{:+.1f}", "승률(%)": "{:.0f}", "최대낙폭(%)": "{:.1f}", "보유비중(%)": "{:.0f}"}, na_rep="-")
-        st.dataframe(sty, hide_index=True, height=min(38 + 35 * len(tb), 420))
+        st.markdown(f"<div style='font-size:12.5px;color:#666;margin-top:6px'>{html.escape(r['target']['n'])} · {r['per']} · "
+                    f"조합 {r['n_cand']:,}개 · 계산 {ex._fmt_sec(r.get('secs', 0))} · 같은 기간 단순보유 "
+                    f"<b style='color:{colr(r['bh'])}'>{pc(r['bh'])}</b></div>", unsafe_allow_html=True)
+
+        def show_rank(kind: str):
+            top = r["top_ret"] if kind == "ret" else r["top_win"]
+            exact = r["exact_ret"] if kind == "ret" else r["exact_win"]
+            rw = r["rand_ret"] if kind == "ret" else r["rand_win"]
+            hold = r["hold_ret"] if kind == "ret" else r["hold_win"]
+            best = top[0]
+            S_ = exact["stats"]
+            win_txt = "-" if S_["승률"] is None else f"{S_['승률'] * 100:.0f}%"
+            rw_txt = "-" if rw is None else f"{rw * 100:.0f}%"
+            min_txt = "" if kind == "ret" else f" (거래 {r['min_trades']}회 이상)"
+            st.markdown(
+                f"<div style='border:1px solid #e3e6e9;border-radius:10px;padding:10px 12px;margin:6px 0;line-height:1.65'>"
+                f"<div style='font-size:12.5px;color:#666'>{'수익률' if kind == 'ret' else '승률'} 1등"
+                f"{min_txt}</div>"
+                f"<div style='font-size:15px;margin-top:2px'>매수: <b>{html.escape(best['buy'])}</b> 매수 의견일 때</div>"
+                f"<div style='font-size:15px'>매도: <b>{html.escape(best['sell'])}</b> 매도 의견일 때</div>"
+                f"<div style='font-size:14px;margin-top:4px'>수익률 <b style='color:{colr(S_['총수익률'])}'>{pc(S_['총수익률'])}</b> · "
+                f"승률 <b>{win_txt}</b> · 거래 {S_['거래횟수']}회 · 최대낙폭 {pc(S_['최대낙폭'])}</div>"
+                f"<div style='font-size:12.5px;color:#555;margin-top:2px'>아무 날이나 사서 {hold}거래일 들고 있었을 때 이긴 비율 {rw_txt}</div></div>",
+                unsafe_allow_html=True)
+            raw_ = r.get("raw")
+            if raw_ is not None:
+                mk_ = []
+                for _, t_ in exact["trades"].iterrows():
+                    mk_.append({"time": f"{t_['매수일']:%Y-%m-%d}", "position": "belowBar", "color": UP, "shape": "arrowUp", "text": "매수"})
+                    mk_.append({"time": f"{t_['매도일']:%Y-%m-%d}", "position": "aboveBar", "color": DOWN, "shape": "arrowDown", "text": "매도"})
+                if exact["open"]:
+                    mk_.append({"time": f"{exact['open']['entry']:%Y-%m-%d}", "position": "belowBar", "color": UP,
+                                "shape": "arrowUp", "text": "매수"})
+                mk_.sort(key=lambda d: d["time"])
+                med_ = float(raw_["Close"].tail(250).median())
+                html_, h_ = build_html(raw_, exact["equity"].index[0], chart_type="캔들", mas={}, ma_colors={},
+                                       bb=None, ich=None, panels=["거래량"], lower={}, vol_ma=ind.sma(raw_["Volume"], 20),
+                                       log_y=False, up=UP, down=DOWN, main_h=300, pane_h=80, markers=mk_,
+                                       prec=2 if r["target"]["m"] == "US" else (0 if med_ >= 1000 else 2 if med_ >= 1 else 4))
+                components.html(html_, height=h_ + 6)
+            tb = pd.DataFrame([{
+                "순위": i + 1, "매수 (매수 의견)": x["buy"], "매도 (매도 의견)": x["sell"],
+                "수익률(%)": round(x["ret"] * 100, 1), "승률(%)": None if x["win"] is None else round(x["win"] * 100),
+                "거래": x["n"], "최대낙폭(%)": round(x["mdd"] * 100, 1), "보유비중(%)": round(x["expo"] * 100),
+            } for i, x in enumerate(top)])
+            tint = lambda v: f"color: {UP}; font-weight: 600" if v > 0 else (f"color: {DOWN}; font-weight: 600" if v < 0 else "")
+            try:
+                sty = tb.style.map(tint, subset=["수익률(%)"])
+            except AttributeError:
+                sty = tb.style.applymap(tint, subset=["수익률(%)"])
+            sty = sty.format({"수익률(%)": "{:+.1f}", "승률(%)": "{:.0f}", "최대낙폭(%)": "{:.1f}", "보유비중(%)": "{:.0f}"}, na_rep="-")
+            st.dataframe(sty, hide_index=True, height=min(38 + 35 * len(tb), 420))
+
+        tab_r, tab_w = st.tabs(["💰 수익률 높은 순", "🎯 승률 높은 순"])
+        with tab_r:
+            show_rank("ret")
+        with tab_w:
+            show_rank("win")
         st.markdown("**기법 하나씩만 썼을 때**", unsafe_allow_html=True)
         st.dataframe(pd.DataFrame([{
             "기법": f"{x['tech']} {r['names'].get(x['tech'], '')}", "수익률(%)": round(x["ret"] * 100, 1),
@@ -971,7 +987,7 @@ if ss.view == "expx":
         st.caption("  ".join(f"**{k}** {html.escape(v)}" for k, v in r["names"].items()))
         st.caption("매수 의견 = 그 기법이 보유 중인 상태(그 기법 기준으로 사 있는 때), 매도 의견 = 보유 안 한 상태. "
                    "신호가 뜬 날만 보면 기법끼리 같은 날 겹치는 일이 드물어서 의견 상태로 섞어요. "
-                   "다음 날 시가 체결, 수수료 0.015%·세금 0.20%·슬리피지 0.05%. 표는 빠른 계산값, 위 1등 카드·차트는 시뮬레이션과 같은 엔진으로 다시 계산한 값이에요.")
+                   "다음 날 시가 체결, 수수료 0.015%·세금 0.20%·슬리피지 0.05%. 상위 표·카드·차트는 시뮬레이션과 같은 엔진으로 다시 계산한 값이에요.")
         st.caption(f"조합 {r['n_cand']:,}개 중 1등은 이 종목·이 기간에 가장 잘 맞은 조합이에요. 같은 조합이 다른 종목·다른 기간에서도 "
                    "좋은지 확인해 보면 더 믿을 만해요.")
     st.stop()
