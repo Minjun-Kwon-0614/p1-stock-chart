@@ -31,7 +31,8 @@ def build_html(df: pd.DataFrame, view_start, *, chart_type: str, mas: dict, ma_c
                ma_width: dict | None = None, bb: pd.DataFrame | None, ich: pd.DataFrame | None,
                panels: list[str], lower: dict, vol_ma: pd.Series, log_y: bool, up: str, down: str,
                main_h: int = 420, pane_h: int = 140, prec: int | None = None,
-               markers: list | None = None, focus: dict | None = None) -> tuple[str, int]:
+               markers: list | None = None, focus: dict | None = None,
+               vtrend: pd.DataFrame | None = None) -> tuple[str, int]:
     """차트 HTML과 전체 높이(px)를 돌려준다. df·지표는 전체 기간 데이터."""
     ix = df.index
     ma_width = ma_width or {}
@@ -49,6 +50,11 @@ def build_html(df: pd.DataFrame, view_start, *, chart_type: str, mas: dict, ma_c
                      {"name": "기준선", "color": "#1e88e5", "width": 1, "style": 0, "vals": _vals(ich["kijun"], ix, pd_)},
                      {"name": "선행1", "color": "rgba(224,50,60,0.55)", "width": 1, "style": 0, "vals": _vals(ich["span_a"], ix, pd_)},
                      {"name": "선행2", "color": "rgba(47,111,214,0.55)", "width": 1, "style": 0, "vals": _vals(ich["span_b"], ix, pd_)}]
+    if vtrend is not None:                           # VWAP 추세선: 상승 중 빨강, 하락 중 파랑 (r16)
+        tr_ = vtrend["trend"].reindex(ix).fillna(0).astype(int).tolist()
+        overlays += [{"name": "앵커VWAP", "color": "#9c27b0", "width": 1, "style": 2, "vals": _vals(vtrend["vwap"], ix, pd_)},
+                     {"name": "VWAP추세", "color": "#444", "width": 2, "style": 0, "vals": _vals(vtrend["line"], ix, pd_),
+                      "colors": [up if t > 0 else (down if t < 0 else None) for t in tr_]}]
 
     panes = []
     for p in panels:
@@ -146,7 +152,9 @@ html,body{{margin:0;padding:0;background:#fff;font-family:-apple-system,"Apple S
   if (P.logY) main.priceScale().applyOptions({{ mode: C.PriceScaleMode.Logarithmic }});
   if (P.markers.length && C.createSeriesMarkers) C.createSeriesMarkers(main, P.markers);   // 시뮬레이션 매수·매도 표시
   P.overlays.forEach(o => ch1.addSeries(C.LineSeries,
-      lineOpt(o.color, {{ lineStyle: o.style, lineWidth: o.width || 1, priceFormat: intFmt }})).setData(series(o.vals)));
+      lineOpt(o.color, {{ lineStyle: o.style, lineWidth: o.width || 1, priceFormat: intFmt }})).setData(o.colors
+        ? o.vals.map((v, i) => v == null ? {{ time: T[i] }} : (o.colors[i] ? {{ time: T[i], value: v, color: o.colors[i] }} : {{ time: T[i], value: v }}))
+        : series(o.vals)));
 
   // ── 보조지표 차트 (패널마다 한 칸)
   let ch2 = null, anchor = null, anchorVals = null;
@@ -233,7 +241,8 @@ html,body{{margin:0;padding:0;background:#fff;font-family:-apple-system,"Apple S
     let h = '<b>' + T[i] + '</b> 시 ' + n0(P.o[i]) + ' 고 ' + n0(P.h[i]) + ' 저 ' + n0(P.l[i]) +
             ' 종 <b class="' + cls + '">' + n0(P.c[i]) + ' (' + (ch >= 0 ? '+' : '') + ch.toFixed(2) + '%)</b>';
     const parts = P.overlays.filter(o => o.vals[i] != null)
-      .map(o => '<span style="color:' + o.color + '">' + o.name + ' ' + n0(o.vals[i]) + '</span>');
+      .map(o => '<span style="color:' + ((o.colors && o.colors[i]) || o.color) + '">' + o.name +
+        (o.colors ? (o.colors[i] === P.up ? '↑' : '↓') : '') + ' ' + n0(o.vals[i]) + '</span>');
     if (parts.length) h += '<br>' + parts.join(' · ');
     lg.innerHTML = h;
   }}

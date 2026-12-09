@@ -78,6 +78,70 @@ def ichimoku(high: pd.Series, low: pd.Series, close: pd.Series) -> pd.DataFrame:
     })
 
 
+def atr(high: pd.Series, low: pd.Series, close: pd.Series, n: int = 14) -> pd.Series:
+    """ATR (Wilder 평활): 참범위 = max(고-저, |고-전일종가|, |저-전일종가|)."""
+    pc = close.shift()
+    tr = pd.concat([high - low, (high - pc).abs(), (low - pc).abs()], axis=1).max(axis=1)
+    return tr.ewm(alpha=1 / n, adjust=False, min_periods=n).mean()
+
+
+def vwap_trend(high: pd.Series, low: pd.Series, close: pd.Series, volume: pd.Series, *,
+               k: float = 1.0, atr_n: int = 14, n: int = 2, m: float = 1.5, vol_n: int = 20) -> pd.DataFrame:
+    """VWAP 추세선 (r16, 민준 수식).
+
+    기준선 = 앵커드 VWAP (전환된 날부터 다시 계산, 대표가격 (고+저+종)/3 × 거래량)
+    버퍼   = k × ATR(atr_n)
+    상승 전환: 종가 > 선(하락 중 선 = 기준선 + 버퍼, 아래로만 이동)이 n일 이상 연속 AND 그날 거래량 > vol_n일 평균 × m
+    하락 전환: 종가 < 선(상승 중 선 = 기준선 − 버퍼, 위로만 이동)이 n일 이상 연속 AND 그날 거래량 > 평균 × m
+    첫 전환 전에는 첫날부터의 VWAP ± 버퍼로 판단하고 선은 그리지 않음.
+    돌려주는 열: line(추세선), trend(1 상승 / −1 하락 / 0 아직), vwap(앵커드 VWAP), flip(1 상승 전환 / −1 하락 전환)
+    """
+    H, L, C = high.to_numpy(float), low.to_numpy(float), close.to_numpy(float)
+    V = np.nan_to_num(volume.to_numpy(float))
+    A = atr(high, low, close, atr_n).to_numpy(float)
+    VM = volume.rolling(vol_n, min_periods=vol_n).mean().shift(1).to_numpy(float)   # 오늘을 뺀 직전 vol_n일 평균
+    tp = (H + L + C) / 3
+    N = len(C)
+    line, trend, vw, flip = (np.full(N, np.nan), np.zeros(N, int), np.full(N, np.nan), np.zeros(N, int))
+    pv = vv = 0.0
+    st_, cur, up_run, dn_run = 0, np.nan, 0, 0
+    for i in range(N):
+        pv += tp[i] * V[i]; vv += V[i]
+        w = pv / vv if vv > 0 else tp[i]
+        vw[i] = w
+        if np.isnan(A[i]) or np.isnan(C[i]):
+            trend[i] = st_; line[i] = cur if st_ else np.nan
+            continue
+        buf = k * A[i]
+        vol_ok = (not np.isfinite(VM[i])) or VM[i] <= 0 or V[i] > VM[i] * m   # 거래량 정보가 없으면 거래량 조건은 통과
+        if st_ == 1:
+            cur = max(cur, w - buf)                     # 래칫: 위로만
+            dn_run = dn_run + 1 if C[i] < cur else 0
+            if dn_run >= n and vol_ok:
+                st_, flip[i] = -1, -1
+        elif st_ == -1:
+            cur = min(cur, w + buf)                     # 래칫: 아래로만
+            up_run = up_run + 1 if C[i] > cur else 0
+            if up_run >= n and vol_ok:
+                st_, flip[i] = 1, 1
+        else:
+            up_run = up_run + 1 if C[i] > w + buf else 0
+            dn_run = dn_run + 1 if C[i] < w - buf else 0
+            if up_run >= n and vol_ok:
+                st_, flip[i] = 1, 1
+            elif dn_run >= n and vol_ok:
+                st_, flip[i] = -1, -1
+        if flip[i]:                                     # 전환한 날부터 VWAP 다시 계산
+            pv, vv = tp[i] * V[i], V[i]
+            w = tp[i]; vw[i] = w
+            cur = w - buf if st_ == 1 else w + buf
+            up_run = dn_run = 0
+        trend[i] = st_
+        line[i] = cur if st_ else np.nan
+    ix = close.index
+    return pd.DataFrame({"line": line, "trend": trend, "vwap": np.where(trend != 0, vw, np.nan), "flip": flip}, index=ix)
+
+
 def resample_ohlcv(df: pd.DataFrame, rule: str) -> pd.DataFrame:
     """일봉을 주봉('W')·월봉('M')·년봉('Y')으로 바꾼다. 각 봉의 날짜는 그 기간의 마지막 거래일."""
     if rule == "D":

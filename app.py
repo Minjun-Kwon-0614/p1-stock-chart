@@ -42,7 +42,7 @@ build_html = chart_lwc.build_html
 
 # 버전 표시: 버전 1 정리(2026-12-05) 이후 수정은 P1_ver1_r1, P1_ver1_r2 … 로 올림 (REV_N을 1씩)
 VERSION = "ver1"
-REV_N = 15                 # 0 = 버전 1 정리본, 이후 업데이트마다 +1
+REV_N = 16                 # 0 = 버전 1 정리본, 이후 업데이트마다 +1
 REV = f"P1_{VERSION}" + (f"_r{REV_N}" if REV_N else "")      # 예: P1_ver1_r2
 
 st.set_page_config(page_title=REV, page_icon="📈", layout="wide")
@@ -1122,7 +1122,15 @@ with st.expander("차트 설정 (이동평균 · 보조지표)", expanded=False)
     if ss.get("ma_msg"):
         st.caption(ss.ma_msg)
     mas = sorted(mas)
-    overlays = st.multiselect("가격 위에 겹치기", ["볼린저밴드", "일목균형표"], default=[])
+    overlays = st.multiselect("가격 위에 겹치기", ["볼린저밴드", "일목균형표", "VWAP 추세"], default=[])
+    if "VWAP 추세" in overlays:                   # r16: 앵커드 VWAP ± k×ATR, n일 연속 + 거래량, 래칫
+        st.caption("VWAP 추세: 기준선 = 전환된 날부터의 앵커드 VWAP, 버퍼 = k × ATR. 종가가 선을 n일 연속 넘고 "
+                   "그날 거래량이 20일 평균 × m보다 많으면 전환. 상승 중엔 선이 위로만, 하락 중엔 아래로만 움직여요.")
+        vc = st.columns(4)
+        vt_k = vc[0].number_input("k (ATR 배수)", 0.0, 10.0, 1.0, 0.1, key="vt_k")
+        vt_atr = vc[1].number_input("ATR 기간", 2, 100, 14, 1, key="vt_atr")
+        vt_n = vc[2].number_input("n일 연속", 1, 20, 2, 1, key="vt_n")
+        vt_m = vc[3].number_input("거래량 m배", 0.0, 10.0, 1.5, 0.1, key="vt_m")
     lowers = st.multiselect("아래 패널", ["거래량", "RSI", "MACD", "스토캐스틱", "OBV"], default=["거래량", "RSI", "MACD"])
     log_y = st.checkbox("가격 로그 스케일 (장기 차트에 유용)", value=False)
 
@@ -1183,6 +1191,13 @@ if "볼린저밴드" in overlays:
     calc["bb"] = ind.bollinger(c)
 if "일목균형표" in overlays:
     calc["ich"] = ind.ichimoku(h, l, c)
+vt_markers = None
+if "VWAP 추세" in overlays:
+    calc["vt"] = ind.vwap_trend(h, l, c, v, k=float(vt_k), atr_n=int(vt_atr), n=int(vt_n), m=float(vt_m))
+    fl_ = calc["vt"]["flip"]
+    vt_markers = [{"time": f"{d:%Y-%m-%d}", "position": "belowBar" if f > 0 else "aboveBar", "color": UP if f > 0 else DOWN,
+                   "shape": "arrowUp" if f > 0 else "arrowDown", "text": "상승전환" if f > 0 else "하락전환"}
+                  for d, f in fl_[fl_ != 0].items()]
 lower_data = {
     "RSI": lambda: ind.rsi(c),
     "MACD": lambda: ind.macd(c),
@@ -1203,7 +1218,8 @@ if engine.startswith("손가락"):
     chart_html, chart_h = build_html(
         df, view_start, chart_type=chart_type, mas={n: calc[f"MA{n}"] for n in mas}, ma_colors=ma_colors,
         ma_width=MA_WIDTH, bb=calc.get("bb"), ich=calc.get("ich"), panels=panels, lower=lower_calc,
-        vol_ma=ind.sma(v, 20), log_y=log_y, up=UP, down=DOWN, prec=2 if mkt == "미국 주식" else PREC)
+        vol_ma=ind.sma(v, 20), log_y=log_y, up=UP, down=DOWN, prec=2 if mkt == "미국 주식" else PREC,
+        markers=vt_markers, vtrend=calc.get("vt"))
     components.html(chart_html, height=chart_h + 6)
     st.caption("두 손가락으로 벌리면 확대, 좁히면 축소(또는 +/− 버튼) · 한 손가락으로 좌우 이동 · "
                "차트를 짚으면 그날 값 표시 · 왼쪽으로 밀면 상장 초기 데이터까지 볼 수 있어요.")
