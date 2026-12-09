@@ -257,7 +257,10 @@ def _mdd(eq: pd.Series) -> float:
 
 def run(df: pd.DataFrame, s: dict, start=None, end=None, fractional: bool = False) -> dict:
     """df: 전체 일봉(지표 계산용 앞부분 포함). start~end 구간에서만 매매."""
-    buy_sig, sell_sig = signal(df, s["buy"]), signal(df, s["sell"])
+    if "_sig" in s:                   # 실험 탭(r20): 미리 계산한 매수·매도 신호를 그대로 사용
+        buy_sig, sell_sig = s["_sig"]
+    else:
+        buy_sig, sell_sig = signal(df, s["buy"]), signal(df, s["sell"])
     idx = df.index
     lo_i = int(idx.searchsorted(pd.Timestamp(start))) if start is not None else 0
     hi_i = int(idx.searchsorted(pd.Timestamp(end), side="right")) if end is not None else len(idx)
@@ -339,7 +342,8 @@ def run(df: pd.DataFrame, s: dict, start=None, end=None, fractional: bool = Fals
         "단순보유": float(C[hi_i - 1] / C[lo_i] - 1), "단순보유낙폭": _mdd(bh),
         "기간": f"{days[0]:%Y-%m-%d} ~ {days[-1]:%Y-%m-%d}",
     }
-    return {"equity": equity, "bh": bh, "trades": tdf, "stats": stats, "open": open_pos}
+    held = pd.Series(_held_mask(len(days), trades, lo_i, open_pos is not None, entry_i), index=days)
+    return {"equity": equity, "bh": bh, "trades": tdf, "stats": stats, "open": open_pos, "held": held}
 
 
 def _held_mask(n, trades, lo_i, still_open, entry_i):

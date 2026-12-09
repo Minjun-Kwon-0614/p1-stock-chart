@@ -29,6 +29,7 @@ import importlib
 import backtest as bt
 import chart_lwc
 import cloud
+import experiment as ex
 import indicators as ind
 import markets as mk
 
@@ -38,11 +39,12 @@ importlib.reload(chart_lwc)
 importlib.reload(mk)
 importlib.reload(cloud)
 importlib.reload(bt)
+importlib.reload(ex)
 build_html = chart_lwc.build_html
 
 # 버전 표시: 버전 1 정리(2026-12-05) 이후 수정은 P1_ver1_r1, P1_ver1_r2 … 로 올림 (REV_N을 1씩)
 VERSION = "ver1"
-REV_N = 19                 # 0 = 버전 1 정리본, 이후 업데이트마다 +1
+REV_N = 20                 # 0 = 버전 1 정리본, 이후 업데이트마다 +1
 REV = f"P1_{VERSION}" + (f"_r{REV_N}" if REV_N else "")      # 예: P1_ver1_r2
 
 st.set_page_config(page_title=REV, page_icon="📈", layout="wide")
@@ -382,7 +384,9 @@ if bridge and bridge.get("back", 0) > ss.back_seen:       # 휴대폰·브라우
             ss.ask_save = True
         else:
             go("sim")
-    elif ss.view in ("search", "screen", "sim"):  # 종목 추가·종목검색·시뮬레이션 → 관심종목
+    elif ss.view == "expx":                       # 실험 하나 → 실험 목록
+        go("exp")
+    elif ss.view in ("search", "screen", "sim", "exp"):  # 종목 추가·종목검색·시뮬레이션·실험 → 관심종목
         go("list")
     else:
         ss.ask_exit = True
@@ -442,10 +446,13 @@ header[data-testid="stHeader"] { display: none; }
 [data-testid="stLayoutWrapper"]:has(> .st-key-top_screen),
 [data-testid="stLayoutWrapper"]:has(> .st-key-top_sim),
 [data-testid="stLayoutWrapper"]:has(> .st-key-top_strat),
+[data-testid="stLayoutWrapper"]:has(> .st-key-top_exp),
+[data-testid="stLayoutWrapper"]:has(> .st-key-top_expx),
 [data-testid="stLayoutWrapper"]:has(> .st-key-top_chart) {
   position: sticky; top: 0; z-index: 1000; background: #ffffff;
 }
-.st-key-top_list, .st-key-top_search, .st-key-top_screen, .st-key-top_sim, .st-key-top_strat, .st-key-top_chart {
+.st-key-top_list, .st-key-top_search, .st-key-top_screen, .st-key-top_sim, .st-key-top_strat, .st-key-top_chart,
+.st-key-top_exp, .st-key-top_expx {
   background: #ffffff; padding: 6px 0 8px; border-bottom: 1px solid #eceef0;
 }
 /* 아래 탭 바: 화면 맨 아래에 고정 */
@@ -456,7 +463,7 @@ header[data-testid="stHeader"] { display: none; }
 }
 .st-key-tabbar { gap: 4px !important; max-width: 720px; margin: 0 auto; }
 .st-key-tabbar > div { flex: 1 1 0 !important; min-width: 0; }
-.st-key-tabbar button p { font-size: 12.5px !important; white-space: nowrap; }
+.st-key-tabbar button p { font-size: 11.5px !important; white-space: normal; line-height: 1.2; word-break: keep-all; }
 .st-key-tabbar button { width: 100%; border: 0 !important; background: transparent !important; padding: 0 2px !important;
   min-height: 50px; color: #8a9097 !important; font-weight: 600; box-shadow: none !important; }
 [data-testid="stMainBlockContainer"]:has(.st-key-tabbar) { padding-bottom: 88px !important; }
@@ -476,11 +483,11 @@ def wide_button(label, **kw):
         return st.button(label, use_container_width=True, **kw)
 
 
-TABS = [("list", "★ 관심종목"), ("screen", "🔍 종목검색"), ("sim", "📊 시뮬레이션")]
+TABS = [("list", "★ 관심종목"), ("screen", "🔍 종목검색"), ("sim", "📊 시뮬레이션"), ("exp", "🧪 실험")]
 
 
 def tab_bar():
-    """화면 맨 아래 고정 탭 (관심종목 · 종목검색 · 시뮬레이션 · 빈칸). 차트·종목 추가 화면에서는 안 보임."""
+    """화면 맨 아래 고정 탭 (관심종목 · 종목검색 · 시뮬레이션 · 실험 · 빈칸). 차트·종목 추가 화면에서는 안 보임."""
     active = ss.view
     st.markdown(f"<style>.st-key-tab_{active} button {{ color: #e0323c !important; }}</style>",
                 unsafe_allow_html=True)
@@ -716,6 +723,242 @@ if ss.view == "sim":
     tab_bar()
     st.stop()
 
+# ---------------------------------------------------------------- 종목 고르기 (시뮬레이션·실험 공통)
+def target_picker(K) -> dict | None:
+    """관심목록 종목 또는 직접 입력(이름·코드 검색) → {m, c, n, x}"""
+    pool, seen = [], set()
+    for lst_ in L["lists"]:
+        for it_ in lst_["items"]:
+            if item_key(it_) not in seen:
+                seen.add(item_key(it_))
+                pool.append(it_)
+    labels = [f"{it_['n']} ({it_['c']}) · {MKT_OF[it_['m']]}" for it_ in pool] + ["직접 입력"]
+    pick = st.selectbox("종목", range(len(labels)), format_func=lambda i: labels[i], key=K("run_pick"))
+    if pick != len(pool):
+        return pool[pick]
+    mm = st.segmented_control("시장", list(CODE_OF), default="한국 주식", key=K("run_mkt")) or "한국 주식"
+    qq = st.text_input("종목명 또는 코드", key=K("run_code"),
+                       placeholder="예: 알테오젠, 005930, 애플, AAPL, 비트코인").strip()
+    if not qq:
+        return None
+    cands = find_items(CODE_OF[mm], qq)
+    if not cands:
+        st.caption("찾는 종목이 없어요. 한국 주식은 6자리 코드, 미국 주식은 티커(AAPL), 코인은 기호(BTC)로 넣어 보세요.")
+        return None
+    ci = st.selectbox(f"찾은 종목 {len(cands)}개", range(len(cands)), key=K("run_cand"),
+                      format_func=lambda i: f"{cands[i]['n']} ({cands[i]['c']}) · {cands[i]['x'] or mm}")
+    return cands[min(ci or 0, len(cands) - 1)]
+
+
+def load_target(t: dict):
+    if t["m"] == "KR":
+        return load_prices(t["c"], t.get("x") or "KOSPI", "1990-01-01")
+    if t["m"] == "US":
+        return load_us(t["c"], "1990-01-01")
+    return load_coin(t["c"], "1990-01-01")
+
+
+# ================================================================ 화면 1-4: 실험 (탭, r20) — 여러 기법·조합을 한 종목에 비교
+def experiments() -> list:
+    return L.setdefault("experiments", [])
+
+
+def tech_options() -> dict:
+    """실험에 쓸 수 있는 기법: 내 기법(PRESETS) + 시뮬레이션 탭에서 만든 기법"""
+    opts = {f"p:{k}": f"⭐ {v['name']}" for k, v in bt.PRESETS.items() if not v.get("tbd")}
+    for s_ in strategies():
+        opts[f"s:{s_['id']}"] = s_["name"] + ("" if s_.get("kind", "custom") == "custom" else f" (= {bt.summary(s_)})")
+    return opts
+
+
+def tech_spec(key: str):
+    if key.startswith("p:"):
+        base = bt.new_strategy(1)
+        base["kind"] = key[2:]
+        return bt.effective(base) if key[2:] in bt.PRESETS else None
+    s_ = next((x for x in strategies() if x["id"] == key[2:]), None)
+    return bt.effective(s_) if s_ else None
+
+
+def new_experiment(n: int) -> dict:
+    return {"id": __import__("uuid").uuid4().hex[:8], "name": f"실험 {n}", "techs": [], "target": None,
+            "per": "10년", "split": 70, "maxk": 2, "modes": ["and", "or"]}
+
+
+if ss.view == "exp":
+    E = experiments()
+    with st.container(key="top_exp"):
+        st.markdown(f"<div style='font-size:13px;font-weight:600;color:#555;margin:-2px 0 -6px'>{REV}</div>",
+                    unsafe_allow_html=True)
+        with hrow():
+            st.markdown("**🧪 실험** <span style='color:gray;font-size:13px'>기법 비교</span>", unsafe_allow_html=True)
+            if E and st.button("편집" if not ss.edit else "완료", key="eedit_btn"):
+                ss.edit = not ss.edit
+                st.rerun()
+            if st.button("＋", key="eadd_btn", help="새 실험 만들기"):
+                e_new = new_experiment(len(E) + 1)
+                E.append(e_new)
+                save_lists()
+                ss.exp_id = e_new["id"]
+                go("expx")
+                st.rerun()
+    res_all = ss.setdefault("exp_results", {})
+    rows = []
+    for e_ in E:
+        r = res_all.get(e_["id"])
+        rt, rs, rc = "", "", ""
+        if r:
+            b_ = r["rows"][0]
+            v = b_["test"]["ret"]
+            rt, rs, rc = f"{v * 100:+.1f}%", f"1등 {b_['label']} 검증", ("u" if v > 0 else "d" if v < 0 else "z")
+        tn = (e_.get("target") or {}).get("n", "종목 미정")
+        rows.append({"k": e_["id"], "n": e_["name"], "c": "", "sub": f"기법 {len(e_.get('techs', []))}개 · {tn}",
+                     "rt": rt, "rs": rs, "rc": rc})
+    ev = p1ui(mode="list", items=rows, quotes={}, edit=ss.edit, key="elist", default=None,
+              empty="오른쪽 위 ＋를 눌러 실험을 만들어 보세요. 기법 여러 개를 골라 한 종목에서 단독·조합 성적을 비교하고, "
+                    "학습 기간에서 고른 1등이 검증 기간에도 버티는지 볼 수 있어요.")
+    if new_event(ev):
+        i = ev.get("i", -1)
+        if ev["type"] == "reorder":
+            order = ev.get("order") or []
+            if sorted(order) == list(range(len(E))):
+                L["experiments"] = [E[k] for k in order]
+                save_lists()
+                st.rerun()
+        elif 0 <= i < len(E):
+            if ev["type"] == "remove":
+                E.pop(i)
+                save_lists()
+                st.rerun()
+            elif ev["type"] == "open":
+                ss.exp_id = E[i]["id"]
+                go("expx")
+                st.rerun()
+    st.caption("실험을 누르면 기법·종목을 고르고 돌릴 수 있어요. 오른쪽 숫자는 학습 1등 조합의 검증 기간 수익률이에요.")
+    tab_bar()
+    st.stop()
+
+if ss.view == "expx":
+    E = experiments()
+    exp = next((x for x in E if x["id"] == ss.get("exp_id")), None)
+    if exp is None:
+        go("exp")
+        st.rerun()
+    eid = exp["id"]
+    K = lambda name: f"ex_{eid}_{name}"
+    before = json.dumps(exp, sort_keys=True, ensure_ascii=False)
+    with st.container(key="top_expx"):
+        with hrow():
+            if st.button("←", key="expx_back"):
+                go("exp")
+                st.rerun()
+            st.markdown(f"**🧪 {html.escape(exp['name'])}** <span style='color:gray;font-size:12px'>바꾸면 바로 저장돼요</span>",
+                        unsafe_allow_html=True)
+    exp["name"] = (st.text_input("실험 이름", value=exp["name"], key=K("name")).strip() or exp["name"])[:30]
+    opts = tech_options()
+    exp["techs"] = [k for k in exp.get("techs", []) if k in opts]
+    exp["techs"] = st.multiselect("비교할 기법 (2~10개)", list(opts), default=exp["techs"], format_func=lambda k: opts[k],
+                                  key=K("techs"), max_selections=10,
+                                  placeholder="⭐ 내 기법 또는 시뮬레이션 탭에서 만든 기법")
+    if exp["techs"]:
+        st.caption("  ".join(f"**{ex.LETTERS[i]}** {html.escape(opts[k])}" for i, k in enumerate(exp["techs"])))
+    st.markdown("**종목**")
+    tgt = target_picker(K)
+    if tgt:
+        exp["target"] = {k: tgt.get(k, "") for k in ("m", "c", "n", "x")}
+    PERS = ["3년", "5년", "10년", "전체"]
+    exp["per"] = st.segmented_control("실험 기간", PERS, default=exp.get("per", "10년") if exp.get("per") in PERS else "10년",
+                                      key=K("per")) or exp.get("per", "10년")
+    exp["split"] = int(st.slider("학습 기간 비율 (%) — 나머지는 검증", 50, 90, int(exp.get("split", 70)), 5, key=K("split")))
+    with hrow():
+        exp["maxk"] = int(st.segmented_control("최대 몇 개까지 묶기", [1, 2, 3], default=int(exp.get("maxk", 2)),
+                                               format_func=lambda v: "단독만" if v == 1 else f"{v}개까지",
+                                               key=K("maxk")) or exp.get("maxk", 2))
+    MODES = {"and": "모두 보유 중일 때 (AND)", "or": "하나라도 보유 중일 때 (OR)"}
+    if exp["maxk"] > 1:
+        exp["modes"] = st.multiselect("묶는 방법", list(MODES), default=[m for m in exp.get("modes", ["and", "or"]) if m in MODES],
+                                      format_func=lambda m: MODES[m], key=K("modes")) or ["and"]
+    nT = len(exp["techs"])
+    from math import comb as _comb
+    n_c = nT + sum(_comb(nT, k) for k in range(2, min(exp["maxk"], nT) + 1)) * (len(exp["modes"]) if exp["maxk"] > 1 else 0)
+    if json.dumps(exp, sort_keys=True, ensure_ascii=False) != before:
+        save_lists()
+    ok_run = nT >= 1 and exp.get("target")
+    st.caption(f"시험할 후보: {n_c}개 (단독 {nT} + 조합 {n_c - nT})" if nT else "기법을 골라 주세요.")
+    if st.button("🧪 실험 실행", type="primary", key=K("go"), disabled=not ok_run):
+        t = exp["target"]
+        with st.spinner("데이터 불러오는 중…"):
+            raw_, src_, _ = load_target(t)
+        if raw_.empty:
+            st.error(f"{t['n']} 데이터를 불러오지 못했어요.")
+        else:
+            yrs = {"3년": 3, "5년": 5, "10년": 10}.get(exp["per"])
+            start_ = raw_.index[-1] - pd.DateOffset(years=yrs) if yrs else raw_.index[0]
+            techs = [(ex.LETTERS[i] + " " + opts[k], tech_spec(k)) for i, k in enumerate(exp["techs"])]
+            techs = [(n_, s_) for n_, s_ in techs if s_]
+            bar = st.progress(0.0, text="계산 중…")
+            try:
+                r = ex.run(raw_, techs, start=start_, split=exp["split"] / 100, maxk=exp["maxk"],
+                           modes=tuple(exp["modes"]), fractional=(t["m"] == "COIN"),
+                           progress=lambda f, txt: bar.progress(min(f, 1.0), text=txt))
+                r["target"], r["src"], r["sig"] = t, src_, json.dumps(exp, sort_keys=True, ensure_ascii=False)
+                ss.setdefault("exp_results", {})[eid] = r
+            except Exception as e:
+                st.error(f"계산 실패: {e}")
+            bar.empty()
+
+    r = ss.get("exp_results", {}).get(eid)
+    if r:
+        if r.get("sig") != json.dumps(exp, sort_keys=True, ensure_ascii=False):
+            st.caption("⚠️ 설정을 바꿨어요. 아래는 이전 설정의 결과예요 — 다시 실행해 주세요.")
+        R = r["rows"]
+        best = R[0]
+        pc = lambda v: "-" if v is None else f"{v * 100:+.1f}%"
+        colr = lambda v: "#888" if not v else (UP if v > 0 else DOWN)
+        beat = best["test"]["ret"] > r["bh_test"]
+        rw_txt = "-" if r["rand_win"] is None else f"{r['rand_win'] * 100:.0f}%"
+        bw_txt = "-" if best["test"]["win"] is None else f"{best['test']['win'] * 100:.0f}%"
+        st.markdown(
+            f"<div style='border:1px solid #e3e6e9;border-radius:10px;padding:10px 12px;margin:8px 0;line-height:1.6'>"
+            f"<div style='font-size:12.5px;color:#666'>{html.escape(r['target']['n'])} · 후보 {r['n']}개 시험<br>"
+            f"학습 {r['train_per']} / 검증 {r['test_per']}</div>"
+            f"<div style='font-size:15px;margin-top:4px'>학습 1등 <b>{html.escape(best['label'])}</b></div>"
+            f"<div style='font-size:14px'>학습 <b style='color:{colr(best['train']['ret'])}'>{pc(best['train']['ret'])}</b> → "
+            f"검증 <b style='color:{colr(best['test']['ret'])}'>{pc(best['test']['ret'])}</b> "
+            f"<span style='color:#666'>(검증 순위 {best['test_rank']}/{r['n']})</span></div>"
+            f"<div style='font-size:12.5px;color:#555;margin-top:2px'>검증 기간 단순보유 {pc(r['bh_test'])} → "
+            f"{'단순보유보다 <b>좋았어요</b>' if beat else '단순보유보다 <b>못했어요</b>'}<br>"
+            f"검증 승률 {bw_txt} · "
+            f"아무 날이나 사서 {r['rand_hold']}거래일 들고 있었을 때 이긴 비율 "
+            f"{rw_txt}</div></div>",
+            unsafe_allow_html=True)
+        sort_by = st.segmented_control("정렬", ["학습 수익률 순", "검증 수익률 순"], default="학습 수익률 순", key=K("sort")) or "학습 수익률 순"
+        RR = R if sort_by.startswith("학습") else sorted(R, key=lambda x: x["test"]["ret"], reverse=True)
+        tb = pd.DataFrame([{
+            "학습순위": x["train_rank"], "조합": x["label"],
+            "학습(%)": round(x["train"]["ret"] * 100, 1), "검증(%)": round(x["test"]["ret"] * 100, 1),
+            "검증순위": x["test_rank"], "검증낙폭(%)": round(x["test"]["mdd"] * 100, 1),
+            "검증거래": x["test"]["n"],
+            "검증승률(%)": None if x["test"]["win"] is None else round(x["test"]["win"] * 100),
+        } for x in RR[:30]])
+        tint = lambda v: f"color: {UP}; font-weight: 600" if v > 0 else (f"color: {DOWN}; font-weight: 600" if v < 0 else "")
+        try:
+            sty = tb.style.map(tint, subset=["학습(%)", "검증(%)"])
+        except AttributeError:
+            sty = tb.style.applymap(tint, subset=["학습(%)", "검증(%)"])
+        sty = sty.format({"학습(%)": "{:+.1f}", "검증(%)": "{:+.1f}", "검증낙폭(%)": "{:.1f}", "검증승률(%)": "{:.0f}"}, na_rep="-")
+        st.dataframe(sty, hide_index=True, height=min(38 + 35 * len(tb), 420))
+        st.caption("  ".join(f"**{v}** {html.escape(k[2:])}" for k, v in r["letters"].items()))
+        top10 = R[:10]
+        held_up = sum(1 for x in top10 if x["test"]["ret"] > r["bh_test"])
+        st.caption(f"학습 상위 {len(top10)}개 중 검증 기간에 단순보유({pc(r['bh_test'])})보다 좋았던 것: {held_up}개. "
+                   "학습 1등이 검증에서도 상위권이고, 상위 조합들이 비슷한 기법으로 채워지면 조금 더 믿을 만해요. "
+                   "후보가 많을수록 학습 1등은 운일 가능성이 커져요. '검증 수익률 순'으로 골라 쓰면 검증 기간도 결과를 보고 고른 셈이 돼요.")
+        st.caption("조합 계산: 각 기법이 보유 중인 날을 모두(AND)/하나라도(OR)로 묶어 다음 날 시가에 사고팔아요. "
+                   "수수료 0.015%·세금 0.20%·슬리피지 0.05%, 조합에는 별도 손절 없음.")
+    st.stop()
+
+
 # ================================================================ 화면 4: 기법 하나 — 설정 · 실행
 if ss.view == "strat":
     S = strategies()
@@ -895,41 +1138,13 @@ if ss.view == "strat":
                 st.rerun()
 
     with tab_run:
-        pool, seen = [], set()
-        for lst_ in L["lists"]:
-            for it_ in lst_["items"]:
-                if item_key(it_) not in seen:
-                    seen.add(item_key(it_))
-                    pool.append(it_)
-        labels = [f"{it_['n']} ({it_['c']}) · {MKT_OF[it_['m']]}" for it_ in pool] + ["직접 입력"]
-        pick = st.selectbox("종목", range(len(labels)), format_func=lambda i: labels[i], key=K("run_pick"))
-        if pick == len(pool):
-            mm = st.segmented_control("시장", list(CODE_OF), default="한국 주식", key=K("run_mkt")) or "한국 주식"
-            m0 = CODE_OF[mm]
-            qq = st.text_input("종목명 또는 코드", key=K("run_code"),
-                               placeholder="예: 알테오젠, 005930, 애플, AAPL, 비트코인").strip()
-            target = None
-            if qq:                                   # r19: 이름으로도 찾기 (관심종목에 없어도 됨)
-                cands = find_items(m0, qq)
-                if cands:
-                    ci = st.selectbox(f"찾은 종목 {len(cands)}개", range(len(cands)), key=K("run_cand"),
-                                      format_func=lambda i: f"{cands[i]['n']} ({cands[i]['c']}) · {cands[i]['x'] or mm}")
-                    target = cands[min(ci or 0, len(cands) - 1)]
-                else:
-                    st.caption("찾는 종목이 없어요. 한국 주식은 6자리 코드, 미국 주식은 티커(AAPL), 코인은 기호(BTC)로 넣어 보세요.")
-        else:
-            target = pool[pick]
+        target = target_picker(K)                 # 관심목록 종목 또는 직접 입력(이름·코드 검색)
         per = st.segmented_control("기간", ["1년", "3년", "5년", "10년", "전체"], default="5년", key=K("run_per")) or "5년"
         go_run = st.button("▶ 실행", type="primary", key=K("run_go"), disabled=target is None)
         if go_run and target:
-            m_, c_ = target["m"], target["c"]
+            m_ = target["m"]
             with st.spinner("과거 데이터로 계산 중…"):
-                if m_ == "KR":
-                    raw_, src_, _ = load_prices(c_, target.get("x") or "KOSPI", "1990-01-01")
-                elif m_ == "US":
-                    raw_, src_, _ = load_us(c_, "1990-01-01")
-                else:
-                    raw_, src_, _ = load_coin(c_, "1990-01-01")
+                raw_, src_, _ = load_target(target)
             if raw_.empty:
                 st.error(f"{target['n']} 데이터를 불러오지 못했어요.")
             else:
