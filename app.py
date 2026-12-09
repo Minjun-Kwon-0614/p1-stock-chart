@@ -42,7 +42,7 @@ build_html = chart_lwc.build_html
 
 # 버전 표시: 버전 1 정리(2026-12-05) 이후 수정은 P1_ver1_r1, P1_ver1_r2 … 로 올림 (REV_N을 1씩)
 VERSION = "ver1"
-REV_N = 18                 # 0 = 버전 1 정리본, 이후 업데이트마다 +1
+REV_N = 19                 # 0 = 버전 1 정리본, 이후 업데이트마다 +1
 REV = f"P1_{VERSION}" + (f"_r{REV_N}" if REV_N else "")      # 예: P1_ver1_r2
 
 st.set_page_config(page_title=REV, page_icon="📈", layout="wide")
@@ -83,6 +83,30 @@ def load_us_listing():
 @st.cache_data(ttl=12 * 3600, show_spinner="코인 목록 불러오는 중…")
 def load_coin_listing():
     return mk.coin_listing()
+
+
+def find_items(m: str, q: str, limit: int = 30) -> list[dict]:
+    """시장(KR/US/COIN)에서 이름·코드로 종목 찾기 → [{m, c, n, x}] (이름이 검색어로 시작하는 종목 먼저)."""
+    lst, _ok = (load_listing() if m == "KR" else load_us_listing() if m == "US" else load_coin_listing())
+    ql = q.strip().lower()
+    out = []
+    if not ql:
+        return out
+    hay = (lst["Name"].astype(str) + " " + lst["Code"].astype(str) + " " +
+           lst.get("NameEng", pd.Series("", index=lst.index)).astype(str)).str.lower()
+    hit = lst[hay.str.contains(re.escape(ql), regex=True)]
+    exact = hit["Code"].astype(str).str.lower() == ql
+    starts = hit["Name"].astype(str).str.lower().str.startswith(ql)
+    hit = hit.assign(_s=~exact, _t=~starts).sort_values(["_s", "_t"], kind="stable")
+    for _, r in hit.head(limit).iterrows():
+        out.append({"m": m, "c": str(r["Code"]), "n": str(r["Name"]), "x": str(r.get("Market", "") if m == "KR" else "")})
+    qu = q.strip().upper()
+    if not any(o["c"].upper() == qu for o in out):     # 목록에 없는 코드도 직접 시도
+        if m == "KR" and re.fullmatch(r"\d{6}", qu):
+            out.insert(0, {"m": m, "c": qu, "n": qu, "x": ""})
+        elif m != "KR" and re.fullmatch(r"[A-Z0-9.\-]{1,12}", qu):
+            out.insert(0, {"m": m, "c": qu, "n": qu, "x": ""})
+    return out
 
 
 @st.cache_data(ttl=600, show_spinner="미국 주가 불러오는 중…")
@@ -881,8 +905,18 @@ if ss.view == "strat":
         pick = st.selectbox("종목", range(len(labels)), format_func=lambda i: labels[i], key=K("run_pick"))
         if pick == len(pool):
             mm = st.segmented_control("시장", list(CODE_OF), default="한국 주식", key=K("run_mkt")) or "한국 주식"
-            cc = st.text_input("종목코드 / 티커 / 코인", key=K("run_code"), placeholder="예: 005930, AAPL, BTC").strip().upper()
-            target = {"m": CODE_OF[mm], "c": cc, "n": cc, "x": ""} if cc else None
+            m0 = CODE_OF[mm]
+            qq = st.text_input("종목명 또는 코드", key=K("run_code"),
+                               placeholder="예: 알테오젠, 005930, 애플, AAPL, 비트코인").strip()
+            target = None
+            if qq:                                   # r19: 이름으로도 찾기 (관심종목에 없어도 됨)
+                cands = find_items(m0, qq)
+                if cands:
+                    ci = st.selectbox(f"찾은 종목 {len(cands)}개", range(len(cands)), key=K("run_cand"),
+                                      format_func=lambda i: f"{cands[i]['n']} ({cands[i]['c']}) · {cands[i]['x'] or mm}")
+                    target = cands[min(ci or 0, len(cands) - 1)]
+                else:
+                    st.caption("찾는 종목이 없어요. 한국 주식은 6자리 코드, 미국 주식은 티커(AAPL), 코인은 기호(BTC)로 넣어 보세요.")
         else:
             target = pool[pick]
         per = st.segmented_control("기간", ["1년", "3년", "5년", "10년", "전체"], default="5년", key=K("run_per")) or "5년"
