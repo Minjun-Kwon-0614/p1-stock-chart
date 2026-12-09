@@ -42,7 +42,7 @@ build_html = chart_lwc.build_html
 
 # 버전 표시: 버전 1 정리(2026-12-05) 이후 수정은 P1_ver1_r1, P1_ver1_r2 … 로 올림 (REV_N을 1씩)
 VERSION = "ver1"
-REV_N = 17                 # 0 = 버전 1 정리본, 이후 업데이트마다 +1
+REV_N = 18                 # 0 = 버전 1 정리본, 이후 업데이트마다 +1
 REV = f"P1_{VERSION}" + (f"_r{REV_N}" if REV_N else "")      # 예: P1_ver1_r2
 
 st.set_page_config(page_title=REV, page_icon="📈", layout="wide")
@@ -68,13 +68,11 @@ FALLBACK = pd.DataFrame([
 # ---------------------------------------------------------------- 데이터
 @st.cache_data(ttl=6 * 3600, show_spinner="종목 목록 불러오는 중…")
 def load_listing() -> tuple[pd.DataFrame, bool]:
-    try:
-        df = fdr.StockListing("KRX")
-        df = df[["Code", "Name", "Market"]].dropna()
-        df = df[df["Code"].astype(str).str.fullmatch(r"\d{6}")]
-        return df.sort_values("Name").reset_index(drop=True), True
-    except Exception:
+    """코스피·코스닥 전 종목 (r18: KRX가 서버에서 막혀 네이버에서 받음). 실패하면 기본 목록."""
+    df, ok, _src = mk.kr_listing()
+    if not ok or df.empty:
         return FALLBACK, False
+    return df, True
 
 
 @st.cache_data(ttl=12 * 3600, show_spinner="미국 종목 목록 불러오는 중…")

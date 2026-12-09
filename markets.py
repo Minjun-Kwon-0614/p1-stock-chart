@@ -1,5 +1,6 @@
 """미국 주식 · 코인(원화) 목록과 일봉 데이터.
 
+- 한국 주식 목록: 네이버(코스피·코스닥 전 종목), 실패하면 KRX → 기본 목록
 - 미국 주식 목록: 네이버 해외주식 API (나스닥·뉴욕증권거래소 시가총액 상위), 실패하면 기본 목록
 - 미국 주식 일봉: FinanceDataReader → 야후 파이낸스 (야후 Close는 액면분할 반영 가격)
 - 코인 목록·일봉: 업비트 원화마켓 공개 API (실제 국내 원화 거래 가격). 실패하면 야후 XXX-KRW
@@ -31,6 +32,67 @@ COIN_FALLBACK = pd.DataFrame([
     ("BTC", "비트코인"), ("ETH", "이더리움"), ("XRP", "리플"), ("SOL", "솔라나"), ("DOGE", "도지코인"),
     ("ADA", "에이다"), ("TRX", "트론"), ("LINK", "체인링크"), ("AVAX", "아발란체"), ("DOT", "폴카닷"),
 ], columns=["Code", "Name"]).assign(NameEng="", Market="KRW")
+
+
+# ---------------------------------------------------------------- 한국 주식 목록 (r18)
+# KRX(한국거래소) 사이트는 Streamlit 서버에서 막혀 있어서(FinanceDataReader의 KRX 목록 실패)
+# 네이버에서 코스피·코스닥 전 종목을 받는다. 네이버 모바일 API → 네이버 시가총액 페이지 → KRX 순서로 시도.
+def _kr_mobile(market: str, page: int) -> list[tuple[str, str, str]]:
+    url = f"https://m.stock.naver.com/api/stocks/marketValue/{market}?page={page}&pageSize=100"
+    r = requests.get(url, headers=UA, timeout=10)
+    r.raise_for_status()
+    out = []
+    for s_ in r.json().get("stocks", []) or []:
+        code = str(s_.get("itemCode") or s_.get("code") or "")
+        name = s_.get("stockName") or s_.get("itemName") or s_.get("name") or ""
+        if re.fullmatch(r"\d{6}", code) and name:
+            out.append((code, name, market))
+    return out
+
+
+def _kr_html(market: str, page: int) -> list[tuple[str, str, str]]:
+    sosok = 0 if market == "KOSPI" else 1
+    url = f"https://finance.naver.com/sise/sise_market_sum.naver?sosok={sosok}&page={page}"
+    r = requests.get(url, headers=UA, timeout=10)
+    r.raise_for_status()
+    txt = r.content.decode("euc-kr", errors="replace")
+    return [(c, n.strip(), market) for c, n in re.findall(r'/item/main\.naver\?code=(\d{6})"[^>]*class="tltle"[^>]*>([^<]+)</a>', txt)]
+
+
+def _kr_collect(fetch, max_pages: int) -> list[tuple[str, str, str]]:
+    from concurrent.futures import ThreadPoolExecutor
+    rows = []
+    for market in ("KOSPI", "KOSDAQ"):
+        got = []
+        with ThreadPoolExecutor(max_workers=8) as ex:            # 페이지를 한꺼번에 요청 (빈 페이지는 무시)
+            for res in ex.map(lambda pg: _safe(fetch, market, pg), range(1, max_pages + 1)):
+                got += res
+        rows += got
+    return rows
+
+
+def _safe(fetch, market, page):
+    try:
+        return fetch(market, page)
+    except Exception:
+        return []
+
+
+def kr_listing() -> tuple[pd.DataFrame, bool, str]:
+    """코스피·코스닥 전 종목 (Code, Name, Market). 돌려주는 값: (목록, 전체 목록인지, 출처)."""
+    for fetch, pages, src in ((_kr_mobile, 25, "네이버"), (_kr_html, 45, "네이버 시가총액")):
+        rows = _kr_collect(fetch, pages)
+        df = pd.DataFrame(rows, columns=["Code", "Name", "Market"]).drop_duplicates("Code")
+        if (df["Market"] == "KOSPI").sum() > 300 and (df["Market"] == "KOSDAQ").sum() > 300:
+            return df.reset_index(drop=True), True, src
+    try:
+        df = fdr.StockListing("KRX")[["Code", "Name", "Market"]].dropna()
+        df = df[df["Code"].astype(str).str.fullmatch(r"\d{6}")]
+        if len(df) > 1000:
+            return df.reset_index(drop=True), True, "KRX"
+    except Exception:
+        pass
+    return pd.DataFrame(columns=["Code", "Name", "Market"]), False, ""
 
 
 # ---------------------------------------------------------------- 미국 주식
