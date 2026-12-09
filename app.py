@@ -44,7 +44,7 @@ build_html = chart_lwc.build_html
 
 # 버전 표시: 버전 1 정리(2026-12-05) 이후 수정은 P1_ver1_r1, P1_ver1_r2 … 로 올림 (REV_N을 1씩)
 VERSION = "ver1"
-REV_N = 24                 # 0 = 버전 1 정리본, 이후 업데이트마다 +1
+REV_N = 25                 # 0 = 버전 1 정리본, 이후 업데이트마다 +1
 REV = f"P1_{VERSION}" + (f"_r{REV_N}" if REV_N else "")      # 예: P1_ver1_r2
 
 st.set_page_config(page_title=REV, page_icon="📈", layout="wide")
@@ -381,6 +381,7 @@ if bridge and bridge.get("back", 0) > ss.back_seen:       # 휴대폰·브라우
         go(ss.prev_view if ss.prev_view != "chart" else "list")
     elif ss.view == "strat":                      # 기법 화면 → 기법 목록 (저장 안 한 내용 있으면 먼저 물어봄)
         if strat_dirty():
+            ss.pop("leave_to", None)
             ss.ask_save = True
         else:
             go("sim")
@@ -486,15 +487,17 @@ def wide_button(label, **kw):
 TABS = [("list", "★ 관심종목"), ("screen", "🔍 종목검색"), ("sim", "📊 시뮬레이션"), ("exp", "🧪 실험")]
 
 
-def tab_bar():
-    """화면 맨 아래 고정 탭 (관심종목 · 종목검색 · 시뮬레이션 · 실험 · 빈칸). 차트·종목 추가 화면에서는 안 보임."""
-    active = ss.view
+def tab_bar(before_go=None):
+    """화면 맨 아래 고정 탭 (관심종목 · 종목검색 · 시뮬레이션 · 실험 · 빈칸). 차트·종목 추가 화면에서는 안 보임.
+    before_go(탭): 기법 화면처럼 나가기 전에 확인이 필요하면 False를 돌려 이동을 막음 (r25)"""
+    active = {"strat": "sim", "expx": "exp"}.get(ss.view, ss.view)
     st.markdown(f"<style>.st-key-tab_{active} button {{ color: #e0323c !important; }}</style>",
                 unsafe_allow_html=True)
     with hrow("tabbar"):
         for v, label in TABS:
             if st.button(label, key=f"tab_{v}") and v != ss.view:
-                go(v)
+                if before_go is None or before_go(v):
+                    go(v)
                 st.rerun()
         # 맨 오른쪽 칸은 비워 둠: Streamlit Cloud가 오른쪽 아래에 띄우는 왕관·프로필 아이콘 자리
         st.markdown("<div class='tab-spacer'></div>", unsafe_allow_html=True)
@@ -1019,6 +1022,7 @@ if ss.view == "expx":
                    "다음 날 시가 체결, 수수료 0.015%·세금 0.20%·슬리피지 0.05%. 상위 표·카드·차트는 시뮬레이션과 같은 엔진으로 다시 계산한 값이에요.")
         st.caption(f"조합 {r['n_cand']:,}개 중 1등은 이 종목·이 기간에 가장 잘 맞은 조합이에요. 같은 조합이 다른 종목·다른 기간에서도 "
                    "좋은지 확인해 보면 더 믿을 만해요.")
+    tab_bar()
     st.stop()
 
 
@@ -1049,7 +1053,7 @@ if ss.view == "strat":
         else:
             drafts.pop(sid, None)
             _clear_strat_widgets(sid)
-        go("sim")
+        go(ss.pop("leave_to", "sim"))
 
     if ss.get("ask_save"):
         ss.ask_save = False
@@ -1065,6 +1069,7 @@ if ss.view == "strat":
                     leave(False)
                     st.rerun()
                 if st.button("취소", key="dlg_cancel"):
+                    ss.pop("leave_to", None)
                     st.rerun()
         save_dialog()
 
@@ -1189,6 +1194,7 @@ if ss.view == "strat":
         with hrow():
             if st.button("←", key="back_strat", help="뒤로"):
                 if dirty:
+                    ss.pop("leave_to", None)
                     ss.ask_save = True
                 else:
                     go("sim")
@@ -1321,6 +1327,15 @@ if ss.view == "strat":
             st.line_chart(pd.DataFrame({"기법": r["equity"], "단순보유": r["bh"]}), height=220, color=[UP, "#9aa0a6"])
             st.caption("과거 결과는 미래 수익을 보장하지 않아요. 숫자를 여러 번 바꿔 가장 좋은 결과를 고르면 과거에만 맞는 "
                        "기법이 되기 쉬우니, 다른 종목·기간에서도 비슷한지 확인해 보세요.")
+
+    def _strat_before_go(v):                          # 저장 안 한 변경이 있으면 저장 확인 창 → 고른 탭으로 이동
+        if strat_dirty():
+            ss.ask_save = True
+            ss.leave_to = v
+            return False
+        drafts.pop(sid, None)
+        return True
+    tab_bar(_strat_before_go)
     st.stop()
 
 # ================================================================ 화면 2: 종목 검색 (+)
