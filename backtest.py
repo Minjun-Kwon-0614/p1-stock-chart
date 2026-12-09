@@ -39,7 +39,17 @@ BLOCKS = {
     "new_low":       ("N일 신저가 이탈", [("n", "기간(일)", 20, 5, 1000, 1)], "종가가 직전 {n}일 최저가 이탈"),
     "chg_up":        ("하루 상승률 이상", [("x", "상승률(%)", 5.0, 0.1, 30.0, 0.1)], "하루 +{x}% 이상 상승"),
     "chg_down":      ("하루 하락률 이상", [("x", "하락률(%)", 5.0, 0.1, 30.0, 0.1)], "하루 −{x}% 이상 하락"),
+    # VWAP 추세 (r17): 앵커드 VWAP ± k×ATR, n일 연속 + 거래량 m배, 래칫 — indicators.vwap_trend
+    "vt_up":         ("VWAP 추세가 상승 중", [("k", "버퍼 ATR 배수", 1.0, 0.0, 10.0, 0.1), ("a", "ATR 기간", 14, 2, 100, 1), ("n", "연속 일수", 2, 1, 20, 1), ("m", "거래량 배수(0=안 씀)", 1.5, 0.0, 10.0, 0.1)], "VWAP 추세 상승 중 (k{k}·ATR{a}·{n}일·거래량{m}배)"),
+    "vt_down":       ("VWAP 추세가 하락 중", [("k", "버퍼 ATR 배수", 1.0, 0.0, 10.0, 0.1), ("a", "ATR 기간", 14, 2, 100, 1), ("n", "연속 일수", 2, 1, 20, 1), ("m", "거래량 배수(0=안 씀)", 1.5, 0.0, 10.0, 0.1)], "VWAP 추세 하락 중 (k{k}·ATR{a}·{n}일·거래량{m}배)"),
+    "vt_flip_up":    ("VWAP 추세 상승 전환", [("k", "버퍼 ATR 배수", 1.0, 0.0, 10.0, 0.1), ("a", "ATR 기간", 14, 2, 100, 1), ("n", "연속 일수", 2, 1, 20, 1), ("m", "거래량 배수(0=안 씀)", 1.5, 0.0, 10.0, 0.1)], "VWAP 추세 상승 전환 (k{k}·ATR{a}·{n}일·거래량{m}배)"),
+    "vt_flip_down":  ("VWAP 추세 하락 전환", [("k", "버퍼 ATR 배수", 1.0, 0.0, 10.0, 0.1), ("a", "ATR 기간", 14, 2, 100, 1), ("n", "연속 일수", 2, 1, 20, 1), ("m", "거래량 배수(0=안 씀)", 1.5, 0.0, 10.0, 0.1)], "VWAP 추세 하락 전환 (k{k}·ATR{a}·{n}일·거래량{m}배)"),
 }
+VT_TYPES = ("vt_up", "vt_down", "vt_flip_up", "vt_flip_down")
+
+
+def vt_params(c: dict) -> dict:
+    return dict(k=float(c.get("k", 1.0)), atr_n=int(c.get("a", 14)), n=int(c.get("n", 2)), m=float(c.get("m", 1.5)))
 
 # ---------------------------------------------------------------- 내 기법 (통째로 정해진 기법)
 # 기법 화면에서 '기법 종류'로 고르면, 매수·매도 조건·안전장치·매매 설정이 모두 여기 정의대로 적용된다.
@@ -67,7 +77,62 @@ PRESETS = {
             "fill": "next_open", "capital": 10_000_000, "size_mode": "all", "size_amount": 1_000_000,
             "fee": 0.015, "tax": 0.20, "slip": 0.05,
         },
-    },}
+    },
+    # ── 기법2: VWAP 추세 비교 실험 (r17, 2026-12-09) — 숫자는 고정, 여러 종목에서 2-1·2-2·2-3을 같이 비교
+    "my2_1": {
+        "name": "기법2-1 (VWAP 추세)",
+        "tbd": False,
+        "desc": [
+            "VWAP 추세 원래 수식 그대로 (비교 실험 1/3)",
+            "매수: VWAP 추세가 상승 중이면 → 다음 날 시가에 전액 매수",
+            "매도: VWAP 추세가 하락 중으로 바뀌면 → 다음 날 시가에 매도",
+            "VWAP 추세: 기준선 = 전환일부터의 앵커드 VWAP, 버퍼 = 1.0 × ATR(14), 종가가 선을 2일 연속 넘고 그날 거래량 > 직전 20일 평균 × 1.5면 전환, 상승 중 선은 위로만·하락 중 아래로만",
+            "안전장치 없음 (세 기법 공정 비교용)",
+        ],
+        "strategy": {
+            "buy": {"logic": "and", "conds": [{"id": "my21b", "type": "vt_up", "k": 1.0, "a": 14, "n": 2, "m": 1.5}]},
+            "sell": {"logic": "or", "conds": [{"id": "my21s", "type": "vt_down", "k": 1.0, "a": 14, "n": 2, "m": 1.5}]},
+            "stop": 0.0, "take": 0.0, "max_hold": 0,
+            "fill": "next_open", "capital": 10_000_000, "size_mode": "all", "size_amount": 1_000_000,
+            "fee": 0.015, "tax": 0.20, "slip": 0.05,
+        },
+    },
+    "my2_2": {
+        "name": "기법2-2 (VWAP 추세, 거래량 조건 없음)",
+        "tbd": False,
+        "desc": [
+            "2-1에서 거래량 조건만 뺀 버전 (비교 실험 2/3) → 거래량 조건이 도움이 되는지 확인",
+            "매수: VWAP 추세(거래량 조건 없음)가 상승 중이면 → 다음 날 시가에 전액 매수",
+            "매도: 하락 중으로 바뀌면 → 다음 날 시가에 매도",
+            "VWAP 추세: 버퍼 = 1.0 × ATR(14), 종가가 선을 2일 연속 넘으면 전환 (거래량 무관), 래칫 동일",
+            "안전장치 없음",
+        ],
+        "strategy": {
+            "buy": {"logic": "and", "conds": [{"id": "my22b", "type": "vt_up", "k": 1.0, "a": 14, "n": 2, "m": 0.0}]},
+            "sell": {"logic": "or", "conds": [{"id": "my22s", "type": "vt_down", "k": 1.0, "a": 14, "n": 2, "m": 0.0}]},
+            "stop": 0.0, "take": 0.0, "max_hold": 0,
+            "fill": "next_open", "capital": 10_000_000, "size_mode": "all", "size_amount": 1_000_000,
+            "fee": 0.015, "tax": 0.20, "slip": 0.05,
+        },
+    },
+    "my2_3": {
+        "name": "기법2-3 (224일선 기준)",
+        "tbd": False,
+        "desc": [
+            "비교 기준: 일반 이평선 추세 (비교 실험 3/3) → 앵커드 VWAP가 이평선보다 나은지 확인",
+            "매수: 종가가 224일선 위에 있으면 → 다음 날 시가에 전액 매수",
+            "매도: 종가가 224일선 아래로 내려가면 → 다음 날 시가에 매도",
+            "안전장치 없음",
+        ],
+        "strategy": {
+            "buy": {"logic": "and", "conds": [{"id": "my23b", "type": "above_ma", "n": 224}]},
+            "sell": {"logic": "or", "conds": [{"id": "my23s", "type": "below_ma", "n": 224}]},
+            "stop": 0.0, "take": 0.0, "max_hold": 0,
+            "fill": "next_open", "capital": 10_000_000, "size_mode": "all", "size_amount": 1_000_000,
+            "fee": 0.015, "tax": 0.20, "slip": 0.05,
+        },
+    },
+}
 
 
 # 내 기법을 골라도 사용자가 직접 바꿀 수 있는 값 (계좌·시장에 따라 달라지는 값) — r8
@@ -163,6 +228,10 @@ def _cond_signal(df: pd.DataFrame, c: dict) -> pd.Series:
         return cl.pct_change() * 100 >= float(g("x"))
     if t == "chg_down":
         return cl.pct_change() * 100 <= -float(g("x"))
+    if t in VT_TYPES:
+        v = ind.vwap_trend(hi, lo, cl, vo, **vt_params(c))
+        return {"vt_up": v["trend"] == 1, "vt_down": v["trend"] == -1,
+                "vt_flip_up": v["flip"] == 1, "vt_flip_down": v["flip"] == -1}[t]
     return pd.Series(False, index=df.index)
 
 

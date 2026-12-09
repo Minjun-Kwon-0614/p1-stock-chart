@@ -42,7 +42,7 @@ build_html = chart_lwc.build_html
 
 # 버전 표시: 버전 1 정리(2026-12-05) 이후 수정은 P1_ver1_r1, P1_ver1_r2 … 로 올림 (REV_N을 1씩)
 VERSION = "ver1"
-REV_N = 16                 # 0 = 버전 1 정리본, 이후 업데이트마다 +1
+REV_N = 17                 # 0 = 버전 1 정리본, 이후 업데이트마다 +1
 REV = f"P1_{VERSION}" + (f"_r{REV_N}" if REV_N else "")      # 예: P1_ver1_r2
 
 st.set_page_config(page_title=REV, page_icon="📈", layout="wide")
@@ -971,6 +971,8 @@ if ss.view == "strat":
                                                                                   "below_ma", "golden", "dead")})[:4]
                 colors = {n: c for n, c in zip(ns, ["#ff8c00", "#2e7d32", "#9c27b0", "#607d8b"])}
                 med_ = float(raw_["Close"].tail(250).median())
+                vtc_ = next((c for g in ("buy", "sell") for c in eff_[g]["conds"] if c["type"] in bt.VT_TYPES), None)
+                vt_ = ind.vwap_trend(raw_["High"], raw_["Low"], raw_["Close"], raw_["Volume"], **bt.vt_params(vtc_)) if vtc_ else None
                 if focus_:
                     st.markdown(f"<div style='font-size:12.5px;background:#fff6c2;border:1px solid #ffd000;border-radius:7px;"
                                 f"padding:4px 8px;margin:4px 0'>선택한 거래: {focus_['buy']} 매수 → {focus_['sell']} "
@@ -979,6 +981,7 @@ if ss.view == "strat":
                                        mas={n: ind.sma(raw_["Close"], n) for n in ns}, ma_colors=colors,
                                        bb=None, ich=None, panels=["거래량"], lower={}, vol_ma=ind.sma(raw_["Volume"], 20),
                                        log_y=False, up=UP, down=DOWN, main_h=360, pane_h=110, markers=mk_, focus=focus_,
+                                       vtrend=vt_,
                                        prec=2 if r["target"]["m"] == "US" else (0 if med_ >= 1000 else 2 if med_ >= 1 else 4))
                 components.html(html_, height=h_ + 6)
             if tt is not None:
