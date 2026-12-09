@@ -282,6 +282,17 @@ def preset_label(k: str) -> str:
     return f"{GROUP_NAME.get(p.get('group', 'my'), '내 기법')} · {p['name']}"
 
 
+# r23: 직접 조합에서 기본 기법 1~10의 매수·매도 신호를 조건 블록으로 쓰기 (조건 목록 맨 아래)
+for _pid, _p in BASE_PRESETS.items():
+    _rule = _p["desc"][1].split(" / ")
+    _b = _rule[0].replace("매수: ", "") if _rule else ""
+    _s = _rule[1].replace("매도: ", "") if len(_rule) > 1 else ""
+    BLOCKS[f"pb_{_pid}_buy"] = (f"[기본 기법] {_p['name']} — 매수 신호", [],
+                                f"[기본 {_p['name']}] 매수 신호: {_b}".replace("{", "{{").replace("}", "}}"))
+    BLOCKS[f"pb_{_pid}_sell"] = (f"[기본 기법] {_p['name']} — 매도 신호", [],
+                                 f"[기본 {_p['name']}] 매도 신호: {_s}".replace("{", "{{").replace("}", "}}"))
+
+
 # 내 기법을 골라도 사용자가 직접 바꿀 수 있는 값 (계좌·시장에 따라 달라지는 값) — r8
 USER_FIELDS = ("capital", "fee", "tax", "slip")
 
@@ -341,6 +352,10 @@ def summary(s: dict) -> str:
 
 def _cond_signal(df: pd.DataFrame, c: dict) -> pd.Series:
     t, cl, hi, lo, vo = c["type"], df["Close"], df["High"], df["Low"], df["Volume"]
+    if str(c.get("type", "")).startswith("pb_"):     # 기본 기법의 매수·매도 신호 (r23)
+        _, pid, side = c["type"].split("_", 2)
+        p_ = BASE_PRESETS.get(pid)
+        return signal(df, p_["strategy"][side]) if p_ else pd.Series(False, index=df.index)
     g = lambda k, d=0: c.get(k, d)
     up = lambda a, b: (a > b) & (a.shift(1) <= b.shift(1))      # a가 b를 위로 돌파
     if t == "ma_cross_up":
