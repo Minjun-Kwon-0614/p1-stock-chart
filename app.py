@@ -44,7 +44,7 @@ build_html = chart_lwc.build_html
 
 # 버전 표시: 버전 1 정리(2026-12-05) 이후 수정은 P1_ver1_r1, P1_ver1_r2 … 로 올림 (REV_N을 1씩)
 VERSION = "ver1"
-REV_N = 20                 # 0 = 버전 1 정리본, 이후 업데이트마다 +1
+REV_N = 21                 # 0 = 버전 1 정리본, 이후 업데이트마다 +1
 REV = f"P1_{VERSION}" + (f"_r{REV_N}" if REV_N else "")      # 예: P1_ver1_r2
 
 st.set_page_config(page_title=REV, page_icon="📈", layout="wide")
@@ -682,7 +682,7 @@ if ss.view == "sim":
         st.markdown(f"<div style='font-size:13px;font-weight:600;color:#555;margin:-2px 0 -6px'>{REV}</div>",
                     unsafe_allow_html=True)
         with hrow():
-            st.markdown("**📊 시뮬레이션** <span style='color:gray;font-size:13px'>내 기법</span>", unsafe_allow_html=True)
+            st.markdown("**📊 시뮬레이션** <span style='color:gray;font-size:13px'>기법 목록</span>", unsafe_allow_html=True)
             if S and st.button("편집" if not ss.edit else "완료", key="sedit_btn"):
                 ss.edit = not ss.edit
                 st.rerun()
@@ -764,10 +764,11 @@ def experiments() -> list:
 
 
 def tech_options() -> dict:
-    """실험에 쓸 수 있는 기법: 내 기법(PRESETS) + 시뮬레이션 탭에서 만든 기법"""
-    opts = {f"p:{k}": f"⭐ {v['name']}" for k, v in bt.PRESETS.items() if not v.get("tbd")}
+    """실험에 쓸 수 있는 기법: 기본 기법 1~10 → 내 기법 → 시뮬레이션 탭에서 만든 기법"""
+    opts = {f"p:{k}": bt.preset_label(k) for k, v in bt.PRESETS.items() if not v.get("tbd")}
     for s_ in strategies():
-        opts[f"s:{s_['id']}"] = s_["name"] + ("" if s_.get("kind", "custom") == "custom" else f" (= {bt.summary(s_)})")
+        if s_.get("kind", "custom") == "custom":
+            opts[f"s:{s_['id']}"] = f"시뮬레이션 · {s_['name']}"
     return opts
 
 
@@ -782,7 +783,7 @@ def tech_spec(key: str):
 
 def new_experiment(n: int) -> dict:
     return {"id": __import__("uuid").uuid4().hex[:8], "name": f"실험 {n}", "techs": [], "target": None,
-            "per": "10년", "split": 70, "maxk": 2, "modes": ["and", "or"]}
+            "per": "전체", "size": 3, "sort": "ret"}
 
 
 if ss.view == "exp":
@@ -808,15 +809,14 @@ if ss.view == "exp":
         r = res_all.get(e_["id"])
         rt, rs, rc = "", "", ""
         if r:
-            b_ = r["rows"][0]
-            v = b_["test"]["ret"]
-            rt, rs, rc = f"{v * 100:+.1f}%", f"1등 {b_['label']} 검증", ("u" if v > 0 else "d" if v < 0 else "z")
+            v = r["best_exact"]["stats"]["총수익률"] if "best_exact" in r else 0.0
+            rt, rs, rc = f"{v * 100:+.1f}%", "1등 조합", ("u" if v > 0 else "d" if v < 0 else "z")
         tn = (e_.get("target") or {}).get("n", "종목 미정")
         rows.append({"k": e_["id"], "n": e_["name"], "c": "", "sub": f"기법 {len(e_.get('techs', []))}개 · {tn}",
                      "rt": rt, "rs": rs, "rc": rc})
     ev = p1ui(mode="list", items=rows, quotes={}, edit=ss.edit, key="elist", default=None,
-              empty="오른쪽 위 ＋를 눌러 실험을 만들어 보세요. 기법 여러 개를 골라 한 종목에서 단독·조합 성적을 비교하고, "
-                    "학습 기간에서 고른 1등이 검증 기간에도 버티는지 볼 수 있어요.")
+              empty="오른쪽 위 ＋를 눌러 실험을 만들어 보세요. 기법 여러 개를 골라 한 종목에서 "
+                    "'어떤 기법들로 사고 어떤 기법들로 팔 때' 가장 좋았는지 찾아줘요.")
     if new_event(ev):
         i = ev.get("i", -1)
         if ev["type"] == "reorder":
@@ -834,7 +834,7 @@ if ss.view == "exp":
                 ss.exp_id = E[i]["id"]
                 go("expx")
                 st.rerun()
-    st.caption("실험을 누르면 기법·종목을 고르고 돌릴 수 있어요. 오른쪽 숫자는 학습 1등 조합의 검증 기간 수익률이에요.")
+    st.caption("실험을 누르면 기법·종목을 고르고 돌릴 수 있어요. 오른쪽 숫자는 이번에 돌린 1등 조합의 수익률이에요.")
     tab_bar()
     st.stop()
 
@@ -846,6 +846,8 @@ if ss.view == "expx":
         st.rerun()
     eid = exp["id"]
     K = lambda name: f"ex_{eid}_{name}"
+    for old_k in ("split", "maxk", "modes"):         # r20 설정 정리
+        exp.pop(old_k, None)
     before = json.dumps(exp, sort_keys=True, ensure_ascii=False)
     with st.container(key="top_expx"):
         with hrow():
@@ -857,9 +859,8 @@ if ss.view == "expx":
     exp["name"] = (st.text_input("실험 이름", value=exp["name"], key=K("name")).strip() or exp["name"])[:30]
     opts = tech_options()
     exp["techs"] = [k for k in exp.get("techs", []) if k in opts]
-    exp["techs"] = st.multiselect("비교할 기법 (2~10개)", list(opts), default=exp["techs"], format_func=lambda k: opts[k],
-                                  key=K("techs"), max_selections=10,
-                                  placeholder="⭐ 내 기법 또는 시뮬레이션 탭에서 만든 기법")
+    exp["techs"] = st.multiselect("섞어 볼 기법 (최대 10개)", list(opts), default=exp["techs"], format_func=lambda k: opts[k],
+                                  key=K("techs"), max_selections=10, placeholder="기본 기법·내 기법·시뮬레이션 탭 기법")
     if exp["techs"]:
         st.caption("  ".join(f"**{ex.LETTERS[i]}** {html.escape(opts[k])}" for i, k in enumerate(exp["techs"])))
     st.markdown("**종목**")
@@ -867,25 +868,26 @@ if ss.view == "expx":
     if tgt:
         exp["target"] = {k: tgt.get(k, "") for k in ("m", "c", "n", "x")}
     PERS = ["3년", "5년", "10년", "전체"]
-    exp["per"] = st.segmented_control("실험 기간", PERS, default=exp.get("per", "10년") if exp.get("per") in PERS else "10년",
-                                      key=K("per")) or exp.get("per", "10년")
-    exp["split"] = int(st.slider("학습 기간 비율 (%) — 나머지는 검증", 50, 90, int(exp.get("split", 70)), 5, key=K("split")))
-    with hrow():
-        exp["maxk"] = int(st.segmented_control("최대 몇 개까지 묶기", [1, 2, 3], default=int(exp.get("maxk", 2)),
-                                               format_func=lambda v: "단독만" if v == 1 else f"{v}개까지",
-                                               key=K("maxk")) or exp.get("maxk", 2))
-    MODES = {"and": "모두 보유 중일 때 (AND)", "or": "하나라도 보유 중일 때 (OR)"}
-    if exp["maxk"] > 1:
-        exp["modes"] = st.multiselect("묶는 방법", list(MODES), default=[m for m in exp.get("modes", ["and", "or"]) if m in MODES],
-                                      format_func=lambda m: MODES[m], key=K("modes")) or ["and"]
+    exp["per"] = st.segmented_control("기간", PERS, default=exp.get("per") if exp.get("per") in PERS else "전체",
+                                      key=K("per")) or exp.get("per", "전체")
+    exp["size"] = int(st.segmented_control(
+        "매수·매도 조건 하나에 섞을 기법 수", [1, 2, 3], default=int(exp.get("size", 3)),
+        format_func=lambda v: f"최대 {v}개", key=K("size")) or exp.get("size", 3))
+    st.caption("예) 최대 3개면 '매수: A·C·E 중 2개 이상이 매수 의견일 때 / 매도: D·E·I 모두 매도 의견일 때' 같은 조건까지 "
+               "모두 만들어서 돌려봐요. 1개면 'A로 사고 D로 팔기' 같은 조합만 봐요.")
+    SORTS = {"ret": "수익률 높은 순", "win": "승률 높은 순 (거래 5회 이상)"}
+    exp["sort"] = st.segmented_control("무엇이 가장 좋은 조합인지", list(SORTS), default=exp.get("sort", "ret"),
+                                       format_func=lambda k: SORTS[k], key=K("sort")) or exp.get("sort", "ret")
     nT = len(exp["techs"])
-    from math import comb as _comb
-    n_c = nT + sum(_comb(nT, k) for k in range(2, min(exp["maxk"], nT) + 1)) * (len(exp["modes"]) if exp["maxk"] > 1 else 0)
+    n_c = ex.count_candidates(nT, exp["size"])
     if json.dumps(exp, sort_keys=True, ensure_ascii=False) != before:
         save_lists()
-    ok_run = nT >= 1 and exp.get("target")
-    st.caption(f"시험할 후보: {n_c}개 (단독 {nT} + 조합 {n_c - nT})" if nT else "기법을 골라 주세요.")
-    if st.button("🧪 실험 실행", type="primary", key=K("go"), disabled=not ok_run):
+    if nT:
+        st.caption(f"만들어질 조합: {n_c:,}개 (매수 조건 {int(round(n_c ** 0.5)):,}가지 × 매도 조건 {int(round(n_c ** 0.5)):,}가지)"
+                   + (" · 기간이 길면 1분 정도 걸릴 수 있어요" if n_c > 50_000 else ""))
+    else:
+        st.caption("기법을 골라 주세요.")
+    if st.button("🧪 실험 실행", type="primary", key=K("go"), disabled=not (nT and exp.get("target"))):
         t = exp["target"]
         with st.spinner("데이터 불러오는 중…"):
             raw_, src_, _ = load_target(t)
@@ -894,68 +896,84 @@ if ss.view == "expx":
         else:
             yrs = {"3년": 3, "5년": 5, "10년": 10}.get(exp["per"])
             start_ = raw_.index[-1] - pd.DateOffset(years=yrs) if yrs else raw_.index[0]
-            techs = [(ex.LETTERS[i] + " " + opts[k], tech_spec(k)) for i, k in enumerate(exp["techs"])]
-            techs = [(n_, s_) for n_, s_ in techs if s_]
-            bar = st.progress(0.0, text="계산 중…")
-            try:
-                r = ex.run(raw_, techs, start=start_, split=exp["split"] / 100, maxk=exp["maxk"],
-                           modes=tuple(exp["modes"]), fractional=(t["m"] == "COIN"),
-                           progress=lambda f, txt: bar.progress(min(f, 1.0), text=txt))
-                r["target"], r["src"], r["sig"] = t, src_, json.dumps(exp, sort_keys=True, ensure_ascii=False)
-                ss.setdefault("exp_results", {})[eid] = r
-            except Exception as e:
-                st.error(f"계산 실패: {e}")
-            bar.empty()
+            techs = [(k, tech_spec(k)) for k in exp["techs"]]
+            if any(s_ is None for _, s_ in techs):
+                st.error("지워진 기법이 있어요. 기법을 다시 골라 주세요.")
+            else:
+                bar = st.progress(0.0, text="계산 중…")
+                try:
+                    r = ex.run(raw_, techs, start=start_, max_size=exp["size"], sort=exp["sort"],
+                               fractional=(t["m"] == "COIN"), progress=lambda f, txt: bar.progress(min(f, 1.0), text=txt))
+                    r["target"], r["src"], r["raw"] = t, src_, raw_
+                    r["names"] = {ex.LETTERS[i]: opts[k] for i, k in enumerate(exp["techs"])}
+                    r["sig"] = json.dumps(exp, sort_keys=True, ensure_ascii=False)
+                    ss.setdefault("exp_results", {})[eid] = r
+                except Exception as e:
+                    st.error(f"계산 실패: {e}")
+                bar.empty()
 
     r = ss.get("exp_results", {}).get(eid)
-    if r:
+    if r and "best_exact" in r:
         if r.get("sig") != json.dumps(exp, sort_keys=True, ensure_ascii=False):
             st.caption("⚠️ 설정을 바꿨어요. 아래는 이전 설정의 결과예요 — 다시 실행해 주세요.")
-        R = r["rows"]
-        best = R[0]
         pc = lambda v: "-" if v is None else f"{v * 100:+.1f}%"
         colr = lambda v: "#888" if not v else (UP if v > 0 else DOWN)
-        beat = best["test"]["ret"] > r["bh_test"]
+        best = r["top"][0]
+        S_ = r["best_exact"]["stats"]
+        win_txt = "-" if S_["승률"] is None else f"{S_['승률'] * 100:.0f}%"
         rw_txt = "-" if r["rand_win"] is None else f"{r['rand_win'] * 100:.0f}%"
-        bw_txt = "-" if best["test"]["win"] is None else f"{best['test']['win'] * 100:.0f}%"
         st.markdown(
-            f"<div style='border:1px solid #e3e6e9;border-radius:10px;padding:10px 12px;margin:8px 0;line-height:1.6'>"
-            f"<div style='font-size:12.5px;color:#666'>{html.escape(r['target']['n'])} · 후보 {r['n']}개 시험<br>"
-            f"학습 {r['train_per']} / 검증 {r['test_per']}</div>"
-            f"<div style='font-size:15px;margin-top:4px'>학습 1등 <b>{html.escape(best['label'])}</b></div>"
-            f"<div style='font-size:14px'>학습 <b style='color:{colr(best['train']['ret'])}'>{pc(best['train']['ret'])}</b> → "
-            f"검증 <b style='color:{colr(best['test']['ret'])}'>{pc(best['test']['ret'])}</b> "
-            f"<span style='color:#666'>(검증 순위 {best['test_rank']}/{r['n']})</span></div>"
-            f"<div style='font-size:12.5px;color:#555;margin-top:2px'>검증 기간 단순보유 {pc(r['bh_test'])} → "
-            f"{'단순보유보다 <b>좋았어요</b>' if beat else '단순보유보다 <b>못했어요</b>'}<br>"
-            f"검증 승률 {bw_txt} · "
-            f"아무 날이나 사서 {r['rand_hold']}거래일 들고 있었을 때 이긴 비율 "
-            f"{rw_txt}</div></div>",
+            f"<div style='border:1px solid #e3e6e9;border-radius:10px;padding:10px 12px;margin:8px 0;line-height:1.65'>"
+            f"<div style='font-size:12.5px;color:#666'>{html.escape(r['target']['n'])} · {r['per']} · 조합 {r['n_cand']:,}개 중 1등 "
+            f"({'수익률' if r['sort'] == 'ret' else '승률'} 기준)</div>"
+            f"<div style='font-size:15px;margin-top:4px'>매수: <b>{html.escape(best['buy'])}</b> 매수 의견일 때</div>"
+            f"<div style='font-size:15px'>매도: <b>{html.escape(best['sell'])}</b> 매도 의견일 때</div>"
+            f"<div style='font-size:14px;margin-top:4px'>수익률 <b style='color:{colr(S_['총수익률'])}'>{pc(S_['총수익률'])}</b> · "
+            f"승률 <b>{win_txt}</b> · 거래 {S_['거래횟수']}회 · 최대낙폭 {pc(S_['최대낙폭'])}</div>"
+            f"<div style='font-size:12.5px;color:#555;margin-top:2px'>같은 기간 단순보유 {pc(r['bh'])} · "
+            f"아무 날이나 사서 {r['rand_hold']}거래일 들고 있었을 때 이긴 비율 {rw_txt}</div></div>",
             unsafe_allow_html=True)
-        sort_by = st.segmented_control("정렬", ["학습 수익률 순", "검증 수익률 순"], default="학습 수익률 순", key=K("sort")) or "학습 수익률 순"
-        RR = R if sort_by.startswith("학습") else sorted(R, key=lambda x: x["test"]["ret"], reverse=True)
+        raw_ = r.get("raw")
+        if raw_ is not None:
+            tr_ = r["best_exact"]["trades"]
+            mk_ = []
+            for _, t_ in tr_.iterrows():
+                mk_.append({"time": f"{t_['매수일']:%Y-%m-%d}", "position": "belowBar", "color": UP, "shape": "arrowUp", "text": "매수"})
+                mk_.append({"time": f"{t_['매도일']:%Y-%m-%d}", "position": "aboveBar", "color": DOWN, "shape": "arrowDown", "text": "매도"})
+            if r["best_exact"]["open"]:
+                mk_.append({"time": f"{r['best_exact']['open']['entry']:%Y-%m-%d}", "position": "belowBar", "color": UP,
+                            "shape": "arrowUp", "text": "매수"})
+            mk_.sort(key=lambda d: d["time"])
+            med_ = float(raw_["Close"].tail(250).median())
+            html_, h_ = build_html(raw_, r["best_exact"]["equity"].index[0], chart_type="캔들", mas={}, ma_colors={},
+                                   bb=None, ich=None, panels=["거래량"], lower={}, vol_ma=ind.sma(raw_["Volume"], 20),
+                                   log_y=False, up=UP, down=DOWN, main_h=320, pane_h=90, markers=mk_,
+                                   prec=2 if r["target"]["m"] == "US" else (0 if med_ >= 1000 else 2 if med_ >= 1 else 4))
+            components.html(html_, height=h_ + 6)
+        st.markdown(f"**상위 {len(r['top'])}개 조합**", unsafe_allow_html=True)
         tb = pd.DataFrame([{
-            "학습순위": x["train_rank"], "조합": x["label"],
-            "학습(%)": round(x["train"]["ret"] * 100, 1), "검증(%)": round(x["test"]["ret"] * 100, 1),
-            "검증순위": x["test_rank"], "검증낙폭(%)": round(x["test"]["mdd"] * 100, 1),
-            "검증거래": x["test"]["n"],
-            "검증승률(%)": None if x["test"]["win"] is None else round(x["test"]["win"] * 100),
-        } for x in RR[:30]])
+            "순위": i + 1, "매수 (매수 의견)": x["buy"], "매도 (매도 의견)": x["sell"],
+            "수익률(%)": round(x["ret"] * 100, 1), "승률(%)": None if x["win"] is None else round(x["win"] * 100),
+            "거래": x["n"], "최대낙폭(%)": round(x["mdd"] * 100, 1), "보유비중(%)": round(x["expo"] * 100),
+        } for i, x in enumerate(r["top"])])
         tint = lambda v: f"color: {UP}; font-weight: 600" if v > 0 else (f"color: {DOWN}; font-weight: 600" if v < 0 else "")
         try:
-            sty = tb.style.map(tint, subset=["학습(%)", "검증(%)"])
+            sty = tb.style.map(tint, subset=["수익률(%)"])
         except AttributeError:
-            sty = tb.style.applymap(tint, subset=["학습(%)", "검증(%)"])
-        sty = sty.format({"학습(%)": "{:+.1f}", "검증(%)": "{:+.1f}", "검증낙폭(%)": "{:.1f}", "검증승률(%)": "{:.0f}"}, na_rep="-")
+            sty = tb.style.applymap(tint, subset=["수익률(%)"])
+        sty = sty.format({"수익률(%)": "{:+.1f}", "승률(%)": "{:.0f}", "최대낙폭(%)": "{:.1f}", "보유비중(%)": "{:.0f}"}, na_rep="-")
         st.dataframe(sty, hide_index=True, height=min(38 + 35 * len(tb), 420))
-        st.caption("  ".join(f"**{v}** {html.escape(k[2:])}" for k, v in r["letters"].items()))
-        top10 = R[:10]
-        held_up = sum(1 for x in top10 if x["test"]["ret"] > r["bh_test"])
-        st.caption(f"학습 상위 {len(top10)}개 중 검증 기간에 단순보유({pc(r['bh_test'])})보다 좋았던 것: {held_up}개. "
-                   "학습 1등이 검증에서도 상위권이고, 상위 조합들이 비슷한 기법으로 채워지면 조금 더 믿을 만해요. "
-                   "후보가 많을수록 학습 1등은 운일 가능성이 커져요. '검증 수익률 순'으로 골라 쓰면 검증 기간도 결과를 보고 고른 셈이 돼요.")
-        st.caption("조합 계산: 각 기법이 보유 중인 날을 모두(AND)/하나라도(OR)로 묶어 다음 날 시가에 사고팔아요. "
-                   "수수료 0.015%·세금 0.20%·슬리피지 0.05%, 조합에는 별도 손절 없음.")
+        st.markdown("**기법 하나씩만 썼을 때**", unsafe_allow_html=True)
+        st.dataframe(pd.DataFrame([{
+            "기법": f"{x['tech']} {r['names'].get(x['tech'], '')}", "수익률(%)": round(x["ret"] * 100, 1),
+            "승률(%)": None if x["win"] is None else round(x["win"] * 100), "거래": x["n"]} for x in r["singles"]]),
+            hide_index=True)
+        st.caption("  ".join(f"**{k}** {html.escape(v)}" for k, v in r["names"].items()))
+        st.caption("매수 의견 = 그 기법이 보유 중인 상태(그 기법 기준으로 사 있는 때), 매도 의견 = 보유 안 한 상태. "
+                   "신호가 뜬 날만 보면 기법끼리 같은 날 겹치는 일이 드물어서 의견 상태로 섞어요. "
+                   "다음 날 시가 체결, 수수료 0.015%·세금 0.20%·슬리피지 0.05%. 표는 빠른 계산값, 위 1등 카드·차트는 시뮬레이션과 같은 엔진으로 다시 계산한 값이에요.")
+        st.caption(f"조합 {r['n_cand']:,}개 중 1등은 이 종목·이 기간에 가장 잘 맞은 조합이에요. 같은 조합이 다른 종목·다른 기간에서도 "
+                   "좋은지 확인해 보면 더 믿을 만해요.")
     st.stop()
 
 
@@ -1063,17 +1081,17 @@ if ss.view == "strat":
     with tab_set:
         strat["name"] = (st.text_input("기법 이름", value=strat["name"], key=K("name")).strip() or strat["name"])[:30]
         KINDS = ["custom"] + list(bt.PRESETS)
-        kind_label = lambda k: "직접 조합 (조건을 골라서 만들기)" if k == "custom" else f"내 기법 · {bt.PRESETS[k]['name']}"
+        kind_label = lambda k: "직접 조합 (조건을 골라서 만들기)" if k == "custom" else bt.preset_label(k)
         cur_kind = strat.get("kind", "custom") if strat.get("kind", "custom") in KINDS else "custom"
         strat["kind"] = st.selectbox("기법 종류", KINDS, index=KINDS.index(cur_kind), format_func=kind_label, key=K("kind"))
         preset = bt.PRESETS.get(strat["kind"])
         if preset:                                    # 내 기법: 조건·안전장치·매매 설정이 기법 안에 다 들어 있음
             with st.container(border=True):
-                st.markdown(f"**{html.escape(preset['name'])}**" + (" <span style='color:#e0323c;font-size:12px'>규칙 정하는 중</span>"
+                st.markdown(f"**{html.escape(bt.preset_label(strat['kind']))}**" + (" <span style='color:#e0323c;font-size:12px'>규칙 정하는 중</span>"
                             if preset.get("tbd") else ""), unsafe_allow_html=True)
                 for line in preset["desc"]:
                     st.markdown(f"<div style='font-size:14px;line-height:1.6'>• {html.escape(line)}</div>", unsafe_allow_html=True)
-            st.caption("내 기법은 매수·매도 조건, 안전장치, 매매 방식이 기법 안에 정해져 있어요. "
+            st.caption("기본 기법·내 기법은 매수·매도 조건, 안전장치, 매매 방식이 기법 안에 정해져 있어요. "
                        "아래 계좌·비용 값만 직접 바꿀 수 있어요.")
             st.markdown("**계좌·비용 설정** <span style='color:gray;font-size:12px'>직접 바꿀 수 있어요</span>",
                         unsafe_allow_html=True)

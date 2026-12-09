@@ -39,6 +39,29 @@ BLOCKS = {
     "new_low":       ("N일 신저가 이탈", [("n", "기간(일)", 20, 5, 1000, 1)], "종가가 직전 {n}일 최저가 이탈"),
     "chg_up":        ("하루 상승률 이상", [("x", "상승률(%)", 5.0, 0.1, 30.0, 0.1)], "하루 +{x}% 이상 상승"),
     "chg_down":      ("하루 하락률 이상", [("x", "하락률(%)", 5.0, 0.1, 30.0, 0.1)], "하루 −{x}% 이상 하락"),
+    # r21: 기본 기법용 보조지표 블록
+    "rsi_down":      ("RSI가 기준을 아래로 돌파", [("x", "기준", 70, 1, 99, 1), ("n", "RSI 기간", 14, 2, 100, 1)], "RSI({n})가 {x}를 아래로 돌파"),
+    "bb_below":      ("종가가 볼린저 하단 아래", [("n", "기간", 20, 5, 200, 1), ("k", "표준편차 배수", 2.0, 0.5, 5.0, 0.1)],
+                      "종가가 볼린저({n}, {k}) 하단 아래"),
+    "bb_mid_up":     ("종가가 볼린저 중심선 위로 돌파", [("n", "기간", 20, 5, 200, 1)], "종가가 볼린저 중심선({n}일선) 위로 돌파"),
+    "bb_above":      ("종가가 볼린저 상단 위", [("n", "기간", 20, 5, 200, 1), ("k", "표준편차 배수", 2.0, 0.5, 5.0, 0.1)],
+                      "종가가 볼린저({n}, {k}) 상단 위"),
+    "stoch_up":      ("스토캐스틱 %K가 기준을 위로 돌파", [("x", "기준", 20, 1, 99, 1), ("n", "기간", 14, 2, 100, 1)],
+                      "스토캐스틱({n}) %K가 {x}를 위로 돌파"),
+    "stoch_down":    ("스토캐스틱 %K가 기준을 아래로 돌파", [("x", "기준", 80, 1, 99, 1), ("n", "기간", 14, 2, 100, 1)],
+                      "스토캐스틱({n}) %K가 {x}를 아래로 돌파"),
+    "ich_golden":    ("일목 전환선이 기준선 위로 돌파 (호전)", [], "일목 전환선이 기준선을 위로 돌파"),
+    "ich_dead":      ("일목 전환선이 기준선 아래로 돌파 (역전)", [], "일목 전환선이 기준선을 아래로 돌파"),
+    "cci_up":        ("CCI가 기준을 위로 돌파", [("x", "기준", -100, -300, 300, 10), ("n", "기간", 20, 5, 100, 1)],
+                      "CCI({n})가 {x}를 위로 돌파"),
+    "cci_down":      ("CCI가 기준을 아래로 돌파", [("x", "기준", 100, -300, 300, 10), ("n", "기간", 20, 5, 100, 1)],
+                      "CCI({n})가 {x}를 아래로 돌파"),
+    "wr_up":         ("윌리엄스 %R이 기준을 위로 돌파", [("x", "기준", -80, -99, -1, 1), ("n", "기간", 14, 2, 100, 1)],
+                      "윌리엄스 %R({n})이 {x}를 위로 돌파"),
+    "wr_down":       ("윌리엄스 %R이 기준을 아래로 돌파", [("x", "기준", -20, -99, -1, 1), ("n", "기간", 14, 2, 100, 1)],
+                      "윌리엄스 %R({n})이 {x}를 아래로 돌파"),
+    "sar_up":        ("파라볼릭 SAR 상승 전환", [], "파라볼릭 SAR 상승 전환 (0.02/0.2)"),
+    "sar_down":      ("파라볼릭 SAR 하락 전환", [], "파라볼릭 SAR 하락 전환 (0.02/0.2)"),
     # VWAP 추세 (r17): 앵커드 VWAP ± k×ATR, n일 연속 + 거래량 m배, 래칫 — indicators.vwap_trend
     "vt_up":         ("VWAP 추세가 상승 중", [("k", "버퍼 ATR 배수", 1.0, 0.0, 10.0, 0.1), ("a", "ATR 기간", 14, 2, 100, 1), ("n", "연속 일수", 2, 1, 20, 1), ("m", "거래량 배수(0=안 씀)", 1.5, 0.0, 10.0, 0.1)], "VWAP 추세 상승 중 (k{k}·ATR{a}·{n}일·거래량{m}배)"),
     "vt_down":       ("VWAP 추세가 하락 중", [("k", "버퍼 ATR 배수", 1.0, 0.0, 10.0, 0.1), ("a", "ATR 기간", 14, 2, 100, 1), ("n", "연속 일수", 2, 1, 20, 1), ("m", "거래량 배수(0=안 씀)", 1.5, 0.0, 10.0, 0.1)], "VWAP 추세 하락 중 (k{k}·ATR{a}·{n}일·거래량{m}배)"),
@@ -50,6 +73,121 @@ VT_TYPES = ("vt_up", "vt_down", "vt_flip_up", "vt_flip_down")
 
 def vt_params(c: dict) -> dict:
     return dict(k=float(c.get("k", 1.0)), atr_n=int(c.get("a", 14)), n=int(c.get("n", 2)), m=float(c.get("m", 1.5)))
+
+# ---------------------------------------------------------------- 기본 기법 (r21)
+# 보조지표 하나씩만 쓰는 대표 기법 10개 (교과서 기본값). 안전장치 없음, 다음 날 시가·전액, 비용 기본값.
+BASE_PRESETS = {
+    "b1": {
+        "name": "기법1 · 골든크로스 (50/200일선)", "group": "base", "tbd": False,
+        "desc": ["보조지표: 이동평균선 (가장 널리 알려진 추세 신호)", "매수: 50일선이 200일선을 위로 돌파(골든크로스) / 매도: 아래로 돌파(데드크로스)", "안전장치 없음 · 다음 날 시가에 전액 매수·매도 (기본 기법 비교용)"],
+        "strategy": {
+            "buy": {"logic": "and", "conds": [{"id": "b1b0", "type": 'golden', "a": 50, "b": 200}]},
+            "sell": {"logic": "or", "conds": [{"id": "b1s0", "type": 'dead', "a": 50, "b": 200}]},
+            "stop": 0.0, "take": 0.0, "max_hold": 0,
+            "fill": "next_open", "capital": 10_000_000, "size_mode": "all", "size_amount": 1_000_000,
+            "fee": 0.015, "tax": 0.20, "slip": 0.05,
+        },
+    },
+    "b2": {
+        "name": "기법2 · RSI 30/70", "group": "base", "tbd": False,
+        "desc": ["보조지표: RSI 14일 (Wilder)", "매수: RSI(14)가 30(과매도)을 위로 돌파 / 매도: RSI가 70(과매수)을 아래로 돌파", "안전장치 없음 · 다음 날 시가에 전액 매수·매도 (기본 기법 비교용)"],
+        "strategy": {
+            "buy": {"logic": "and", "conds": [{"id": "b2b0", "type": 'rsi_up', "x": 30, "n": 14}]},
+            "sell": {"logic": "or", "conds": [{"id": "b2s0", "type": 'rsi_down', "x": 70, "n": 14}]},
+            "stop": 0.0, "take": 0.0, "max_hold": 0,
+            "fill": "next_open", "capital": 10_000_000, "size_mode": "all", "size_amount": 1_000_000,
+            "fee": 0.015, "tax": 0.20, "slip": 0.05,
+        },
+    },
+    "b3": {
+        "name": "기법3 · MACD 시그널 교차", "group": "base", "tbd": False,
+        "desc": ["보조지표: MACD 12·26·9 (Appel)", "매수: MACD선이 시그널선을 위로 돌파 / 매도: 아래로 돌파", "안전장치 없음 · 다음 날 시가에 전액 매수·매도 (기본 기법 비교용)"],
+        "strategy": {
+            "buy": {"logic": "and", "conds": [{"id": "b3b0", "type": 'macd_golden'}]},
+            "sell": {"logic": "or", "conds": [{"id": "b3s0", "type": 'macd_dead'}]},
+            "stop": 0.0, "take": 0.0, "max_hold": 0,
+            "fill": "next_open", "capital": 10_000_000, "size_mode": "all", "size_amount": 1_000_000,
+            "fee": 0.015, "tax": 0.20, "slip": 0.05,
+        },
+    },
+    "b4": {
+        "name": "기법4 · 볼린저밴드 하단 반등", "group": "base", "tbd": False,
+        "desc": ["보조지표: 볼린저밴드 20일 ±2표준편차 (Bollinger)", "매수: 종가가 하단 밴드 아래로 내려가면 / 매도: 종가가 중심선(20일선) 위로 돌아오면", "안전장치 없음 · 다음 날 시가에 전액 매수·매도 (기본 기법 비교용)"],
+        "strategy": {
+            "buy": {"logic": "and", "conds": [{"id": "b4b0", "type": 'bb_below', "n": 20, "k": 2.0}]},
+            "sell": {"logic": "or", "conds": [{"id": "b4s0", "type": 'bb_mid_up', "n": 20}]},
+            "stop": 0.0, "take": 0.0, "max_hold": 0,
+            "fill": "next_open", "capital": 10_000_000, "size_mode": "all", "size_amount": 1_000_000,
+            "fee": 0.015, "tax": 0.20, "slip": 0.05,
+        },
+    },
+    "b5": {
+        "name": "기법5 · 스토캐스틱 20/80", "group": "base", "tbd": False,
+        "desc": ["보조지표: 슬로우 스토캐스틱 14·3·3 (Lane)", "매수: %K가 20(과매도)을 위로 돌파 / 매도: %K가 80(과매수)을 아래로 돌파", "안전장치 없음 · 다음 날 시가에 전액 매수·매도 (기본 기법 비교용)"],
+        "strategy": {
+            "buy": {"logic": "and", "conds": [{"id": "b5b0", "type": 'stoch_up', "x": 20, "n": 14}]},
+            "sell": {"logic": "or", "conds": [{"id": "b5s0", "type": 'stoch_down', "x": 80, "n": 14}]},
+            "stop": 0.0, "take": 0.0, "max_hold": 0,
+            "fill": "next_open", "capital": 10_000_000, "size_mode": "all", "size_amount": 1_000_000,
+            "fee": 0.015, "tax": 0.20, "slip": 0.05,
+        },
+    },
+    "b6": {
+        "name": "기법6 · 일목균형표 전환선·기준선", "group": "base", "tbd": False,
+        "desc": ["보조지표: 일목균형표 9·26·52", "매수: 전환선이 기준선을 위로 돌파(호전) / 매도: 아래로 돌파(역전)", "안전장치 없음 · 다음 날 시가에 전액 매수·매도 (기본 기법 비교용)"],
+        "strategy": {
+            "buy": {"logic": "and", "conds": [{"id": "b6b0", "type": 'ich_golden'}]},
+            "sell": {"logic": "or", "conds": [{"id": "b6s0", "type": 'ich_dead'}]},
+            "stop": 0.0, "take": 0.0, "max_hold": 0,
+            "fill": "next_open", "capital": 10_000_000, "size_mode": "all", "size_amount": 1_000_000,
+            "fee": 0.015, "tax": 0.20, "slip": 0.05,
+        },
+    },
+    "b7": {
+        "name": "기법7 · 터틀 (20일 돌파 / 10일 이탈)", "group": "base", "tbd": False,
+        "desc": ["보조지표: 돈치안 채널 (터틀 트레이딩 시스템 1)", "매수: 종가가 직전 20일 최고가 돌파 / 매도: 종가가 직전 10일 최저가 이탈", "안전장치 없음 · 다음 날 시가에 전액 매수·매도 (기본 기법 비교용)"],
+        "strategy": {
+            "buy": {"logic": "and", "conds": [{"id": "b7b0", "type": 'new_high', "n": 20}]},
+            "sell": {"logic": "or", "conds": [{"id": "b7s0", "type": 'new_low', "n": 10}]},
+            "stop": 0.0, "take": 0.0, "max_hold": 0,
+            "fill": "next_open", "capital": 10_000_000, "size_mode": "all", "size_amount": 1_000_000,
+            "fee": 0.015, "tax": 0.20, "slip": 0.05,
+        },
+    },
+    "b8": {
+        "name": "기법8 · 파라볼릭 SAR", "group": "base", "tbd": False,
+        "desc": ["보조지표: 파라볼릭 SAR 0.02·0.2 (Wilder)", "매수: SAR이 상승으로 전환(가격이 SAR 위로) / 매도: 하락으로 전환", "안전장치 없음 · 다음 날 시가에 전액 매수·매도 (기본 기법 비교용)"],
+        "strategy": {
+            "buy": {"logic": "and", "conds": [{"id": "b8b0", "type": 'sar_up'}]},
+            "sell": {"logic": "or", "conds": [{"id": "b8s0", "type": 'sar_down'}]},
+            "stop": 0.0, "take": 0.0, "max_hold": 0,
+            "fill": "next_open", "capital": 10_000_000, "size_mode": "all", "size_amount": 1_000_000,
+            "fee": 0.015, "tax": 0.20, "slip": 0.05,
+        },
+    },
+    "b9": {
+        "name": "기법9 · CCI ±100", "group": "base", "tbd": False,
+        "desc": ["보조지표: CCI 20일 (Lambert)", "매수: CCI가 −100을 위로 돌파 / 매도: CCI가 +100을 아래로 돌파", "안전장치 없음 · 다음 날 시가에 전액 매수·매도 (기본 기법 비교용)"],
+        "strategy": {
+            "buy": {"logic": "and", "conds": [{"id": "b9b0", "type": 'cci_up', "x": -100, "n": 20}]},
+            "sell": {"logic": "or", "conds": [{"id": "b9s0", "type": 'cci_down', "x": 100, "n": 20}]},
+            "stop": 0.0, "take": 0.0, "max_hold": 0,
+            "fill": "next_open", "capital": 10_000_000, "size_mode": "all", "size_amount": 1_000_000,
+            "fee": 0.015, "tax": 0.20, "slip": 0.05,
+        },
+    },
+    "b10": {
+        "name": "기법10 · 윌리엄스 %R −80/−20", "group": "base", "tbd": False,
+        "desc": ["보조지표: 윌리엄스 %R 14일 (Larry Williams)", "매수: %R이 −80(과매도)을 위로 돌파 / 매도: %R이 −20(과매수)을 아래로 돌파", "안전장치 없음 · 다음 날 시가에 전액 매수·매도 (기본 기법 비교용)"],
+        "strategy": {
+            "buy": {"logic": "and", "conds": [{"id": "b10b0", "type": 'wr_up', "x": -80, "n": 14}]},
+            "sell": {"logic": "or", "conds": [{"id": "b10s0", "type": 'wr_down', "x": -20, "n": 14}]},
+            "stop": 0.0, "take": 0.0, "max_hold": 0,
+            "fill": "next_open", "capital": 10_000_000, "size_mode": "all", "size_amount": 1_000_000,
+            "fee": 0.015, "tax": 0.20, "slip": 0.05,
+        },
+    },
+}
 
 # ---------------------------------------------------------------- 내 기법 (통째로 정해진 기법)
 # 기법 화면에서 '기법 종류'로 고르면, 매수·매도 조건·안전장치·매매 설정이 모두 여기 정의대로 적용된다.
@@ -135,6 +273,15 @@ PRESETS = {
 }
 
 
+PRESETS = {**BASE_PRESETS, **PRESETS}             # 화면 순서: 기본 기법 1~10 → 내 기법
+GROUP_NAME = {"base": "기본 기법", "my": "내 기법"}
+
+
+def preset_label(k: str) -> str:
+    p = PRESETS[k]
+    return f"{GROUP_NAME.get(p.get('group', 'my'), '내 기법')} · {p['name']}"
+
+
 # 내 기법을 골라도 사용자가 직접 바꿀 수 있는 값 (계좌·시장에 따라 달라지는 값) — r8
 USER_FIELDS = ("capital", "fee", "tax", "slip")
 
@@ -180,7 +327,7 @@ def new_strategy(n: int) -> dict:
 def summary(s: dict) -> str:
     p = PRESETS.get(s.get("kind", "custom"))
     if p:
-        return f"내 기법 · {p['name']}"
+        return preset_label(s.get("kind"))
     b, se = len(s["buy"]["conds"]), len(s["sell"]["conds"])
     extra = []
     if s.get("stop"):
@@ -228,6 +375,34 @@ def _cond_signal(df: pd.DataFrame, c: dict) -> pd.Series:
         return cl.pct_change() * 100 >= float(g("x"))
     if t == "chg_down":
         return cl.pct_change() * 100 <= -float(g("x"))
+    dn = lambda a, b: (a < b) & (a.shift(1) >= b.shift(1))     # a가 b를 아래로 돌파
+    if t == "rsi_down":
+        r = ind.rsi(cl, int(g("n", 14)))
+        x = float(g("x"))
+        return (r < x) & (r.shift(1) >= x)
+    if t in ("bb_below", "bb_above"):
+        b = ind.bollinger(cl, int(g("n", 20)), float(g("k", 2.0)))
+        return cl < b["lower"] if t == "bb_below" else cl > b["upper"]
+    if t == "bb_mid_up":
+        return up(cl, ind.sma(cl, int(g("n", 20))))
+    if t in ("stoch_up", "stoch_down"):
+        k = ind.stochastic(hi, lo, cl, k=int(g("n", 14)))["k"]
+        x = pd.Series(float(g("x")), index=cl.index)
+        return up(k, x) if t == "stoch_up" else dn(k, x)
+    if t in ("ich_golden", "ich_dead"):
+        ic = ind.ichimoku(hi, lo, cl)
+        return up(ic["tenkan"], ic["kijun"]) if t == "ich_golden" else dn(ic["tenkan"], ic["kijun"])
+    if t in ("cci_up", "cci_down"):
+        v = ind.cci(hi, lo, cl, int(g("n", 20)))
+        x = pd.Series(float(g("x")), index=cl.index)
+        return up(v, x) if t == "cci_up" else dn(v, x)
+    if t in ("wr_up", "wr_down"):
+        v = ind.williams_r(hi, lo, cl, int(g("n", 14)))
+        x = pd.Series(float(g("x")), index=cl.index)
+        return up(v, x) if t == "wr_up" else dn(v, x)
+    if t in ("sar_up", "sar_down"):
+        tr = ind.psar(hi, lo)["trend"]
+        return (tr == 1) & (tr.shift(1) == -1) if t == "sar_up" else (tr == -1) & (tr.shift(1) == 1)
     if t in VT_TYPES:
         v = ind.vwap_trend(hi, lo, cl, vo, **vt_params(c))
         return {"vt_up": v["trend"] == 1, "vt_down": v["trend"] == -1,

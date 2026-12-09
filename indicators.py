@@ -78,6 +78,53 @@ def ichimoku(high: pd.Series, low: pd.Series, close: pd.Series) -> pd.DataFrame:
     })
 
 
+def cci(high: pd.Series, low: pd.Series, close: pd.Series, n: int = 20) -> pd.Series:
+    """CCI (Lambert): (대표가격 − n일 평균) / (0.015 × 평균편차)."""
+    tp = (high + low + close) / 3
+    ma = tp.rolling(n, min_periods=n).mean()
+    md = tp.rolling(n, min_periods=n).apply(lambda x: np.mean(np.abs(x - x.mean())), raw=True)
+    return (tp - ma) / (0.015 * md.replace(0, np.nan))
+
+
+def williams_r(high: pd.Series, low: pd.Series, close: pd.Series, n: int = 14) -> pd.Series:
+    """윌리엄스 %R: −100(n일 최저) ~ 0(n일 최고)."""
+    hh = high.rolling(n, min_periods=n).max()
+    ll = low.rolling(n, min_periods=n).min()
+    return -100 * (hh - close) / (hh - ll).replace(0, np.nan)
+
+
+def psar(high: pd.Series, low: pd.Series, af0: float = 0.02, step: float = 0.02, af_max: float = 0.2) -> pd.DataFrame:
+    """파라볼릭 SAR (Wilder): sar 값과 추세(1 상승 / −1 하락)."""
+    H, L = high.to_numpy(float), low.to_numpy(float)
+    n = len(H)
+    sar, tr = np.full(n, np.nan), np.zeros(n, int)
+    if n < 3:
+        return pd.DataFrame({"sar": sar, "trend": tr}, index=high.index)
+    up = H[1] >= H[0]
+    ep = H[1] if up else L[1]
+    cur = L[0] if up else H[0]
+    af = af0
+    for i in range(1, n):
+        if np.isnan(H[i]) or np.isnan(L[i]):
+            sar[i], tr[i] = cur, 1 if up else -1
+            continue
+        cur = cur + af * (ep - cur)
+        if up:
+            cur = min(cur, L[i - 1], L[i - 2] if i >= 2 else L[i - 1])
+            if L[i] < cur:                               # 하락 전환
+                up, cur, ep, af = False, ep, L[i], af0
+            elif H[i] > ep:
+                ep, af = H[i], min(af + step, af_max)
+        else:
+            cur = max(cur, H[i - 1], H[i - 2] if i >= 2 else H[i - 1])
+            if H[i] > cur:                               # 상승 전환
+                up, cur, ep, af = True, ep, H[i], af0
+            elif L[i] < ep:
+                ep, af = L[i], min(af + step, af_max)
+        sar[i], tr[i] = cur, 1 if up else -1
+    return pd.DataFrame({"sar": sar, "trend": tr}, index=high.index)
+
+
 def atr(high: pd.Series, low: pd.Series, close: pd.Series, n: int = 14) -> pd.Series:
     """ATR (Wilder 평활): 참범위 = max(고-저, |고-전일종가|, |저-전일종가|)."""
     pc = close.shift()
