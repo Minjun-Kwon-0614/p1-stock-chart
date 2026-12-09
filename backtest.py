@@ -293,6 +293,27 @@ for _pid, _p in BASE_PRESETS.items():
                                  f"[기본 {_p['name']}] 매도 신호: {_s}".replace("{", "{{").replace("}", "}}"))
 
 
+# r24: 기법의 '의견' 블록 — 매수 의견 = 그 기법대로라면 내일 보유 중, 매도 의견 = 보유 안 함 (실험 탭과 같은 계산)
+for _pid, _p in PRESETS.items():
+    if _p.get("tbd"):
+        continue
+    _g = "기본 기법" if _p.get("group") == "base" else "내 기법"
+    BLOCKS[f"pb_{_pid}_hold"] = (f"[{_g}] {_p['name']} — 매수 의견 (보유 중)", [],
+                                 f"[{_g} {_p['name']}] 매수 의견 (그 기법대로면 보유 중)")
+    BLOCKS[f"pb_{_pid}_flat"] = (f"[{_g}] {_p['name']} — 매도 의견 (보유 안 함)", [],
+                                 f"[{_g} {_p['name']}] 매도 의견 (그 기법대로면 보유 안 함)")
+# 시뮬레이션 탭에서 만든 기법의 의견 (실험 → 시뮬레이션 보내기에서만 생김, 조건 추가 목록에는 안 보임)
+BLOCKS["strat_hold"] = ("다른 기법 — 매수 의견 (보유 중)", [], "[{label}] 매수 의견 (보유 중)")
+BLOCKS["strat_flat"] = ("다른 기법 — 매도 의견 (보유 안 함)", [], "[{label}] 매도 의견 (보유 안 함)")
+HIDDEN_BLOCKS = ("strat_hold", "strat_flat")
+
+
+def opinion(df: pd.DataFrame, spec: dict) -> pd.Series:
+    """기법을 전체 기간으로 돌려, 날마다 '오늘 종가 시점 의견 = 내일 보유 여부' (True = 매수 의견)."""
+    h = run(df, spec, start=df.index[0])["held"].reindex(df.index).fillna(False).astype(bool)
+    return h.shift(-1).fillna(h.iloc[-1] if len(h) else False).astype(bool)
+
+
 # 내 기법을 골라도 사용자가 직접 바꿀 수 있는 값 (계좌·시장에 따라 달라지는 값) — r8
 USER_FIELDS = ("capital", "fee", "tax", "slip")
 
@@ -319,6 +340,8 @@ def new_cond(t: str) -> dict:
 
 
 def describe(c: dict) -> str:
+    if c.get("type") in ("strat_hold", "strat_flat"):
+        return BLOCKS[c["type"]][2].format(label=c.get("label", "기법"))
     name, params, tpl = BLOCKS.get(c.get("type"), ("?", [], "?"))
     vals = {p: (int(c.get(p, d)) if float(c.get(p, d)).is_integer() else c.get(p, d)) for p, _, d, *_ in params}
     return tpl.format(**vals)
@@ -352,10 +375,23 @@ def summary(s: dict) -> str:
 
 def _cond_signal(df: pd.DataFrame, c: dict) -> pd.Series:
     t, cl, hi, lo, vo = c["type"], df["Close"], df["High"], df["Low"], df["Volume"]
-    if str(c.get("type", "")).startswith("pb_"):     # 기본 기법의 매수·매도 신호 (r23)
-        _, pid, side = c["type"].split("_", 2)
-        p_ = BASE_PRESETS.get(pid)
-        return signal(df, p_["strategy"][side]) if p_ else pd.Series(False, index=df.index)
+    if str(c.get("type", "")).startswith("pb_"):     # 기본·내 기법의 신호(r23)·의견(r24)
+        pid, side = c["type"][3:].rsplit("_", 1)
+        p_ = PRESETS.get(pid)
+        if not p_:
+            return pd.Series(False, index=df.index)
+        if side in ("buy", "sell"):
+            return signal(df, p_["strategy"][side])
+        base = new_strategy(1)
+        base["kind"] = pid
+        op = opinion(df, effective(base))
+        return op if side == "hold" else ~op
+    if t in ("strat_hold", "strat_flat"):
+        spec = c.get("spec")
+        if not spec:
+            return pd.Series(False, index=df.index)
+        op = opinion(df, spec)
+        return op if t == "strat_hold" else ~op
     g = lambda k, d=0: c.get(k, d)
     up = lambda a, b: (a > b) & (a.shift(1) <= b.shift(1))      # a가 b를 위로 돌파
     if t == "ma_cross_up":

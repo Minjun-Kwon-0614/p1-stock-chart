@@ -44,7 +44,7 @@ build_html = chart_lwc.build_html
 
 # 버전 표시: 버전 1 정리(2026-12-05) 이후 수정은 P1_ver1_r1, P1_ver1_r2 … 로 올림 (REV_N을 1씩)
 VERSION = "ver1"
-REV_N = 23                 # 0 = 버전 1 정리본, 이후 업데이트마다 +1
+REV_N = 24                 # 0 = 버전 1 정리본, 이후 업데이트마다 +1
 REV = f"P1_{VERSION}" + (f"_r{REV_N}" if REV_N else "")      # 예: P1_ver1_r2
 
 st.set_page_config(page_title=REV, page_icon="📈", layout="wide")
@@ -909,6 +909,7 @@ if ss.view == "expx":
                                progress=lambda f, txt: bar.progress(min(max(f, 0.0), 1.0), text=txt))
                     r["target"], r["src"], r["raw"] = t, src_, raw_
                     r["names"] = {ex.LETTERS[i]: opts[k] for i, k in enumerate(exp["techs"])}
+                    r["tech_keys"] = list(exp["techs"])
                     r["sig"] = json.dumps(exp, sort_keys=True, ensure_ascii=False)
                     ss.setdefault("exp_results", {})[eid] = r
                 except Exception as e:
@@ -973,6 +974,34 @@ if ss.view == "expx":
                 sty = tb.style.applymap(tint, subset=["수익률(%)"])
             sty = sty.format({"수익률(%)": "{:+.1f}", "승률(%)": "{:.0f}", "최대낙폭(%)": "{:.1f}", "보유비중(%)": "{:.0f}"}, na_rep="-")
             st.dataframe(sty, hide_index=True, height=min(38 + 35 * len(tb), 420))
+            if r.get("rules") and r.get("tech_keys"):      # r24: 시뮬레이션으로 보내기
+                pick = st.selectbox("시뮬레이션으로 보낼 조합", range(len(top)), key=K(f"send_{kind}"),
+                                    format_func=lambda i: f"{i + 1}위 · 매수 {top[i]['buy']} / 매도 {top[i]['sell']}")
+                if st.button("📊 이 조합을 시뮬레이션 기법으로 만들기", key=K(f"sendbtn_{kind}")):
+                    row = top[pick or 0]
+                    keys_ = r["tech_keys"]
+
+                    def cond_for(key, side):
+                        cid = __import__("uuid").uuid4().hex[:8]
+                        if key.startswith("p:"):
+                            return {"id": cid, "type": f"pb_{key[2:]}_{'hold' if side == 'buy' else 'flat'}"}
+                        return {"id": cid, "type": "strat_hold" if side == "buy" else "strat_flat",
+                                "spec": tech_spec(key), "label": r["names"].get(ex.LETTERS[keys_.index(key)], "기법")}
+
+                    def group_for(ri, side):
+                        g, k = r["rules"][ri]
+                        logic = "and" if (k == len(g)) else ("or" if k == 1 else "k")
+                        return {"logic": logic, "k": int(k), "conds": [cond_for(keys_[m], side) for m in g]}
+
+                    S_all = strategies()
+                    new_s = bt.new_strategy(len(S_all) + 1)
+                    new_s["name"] = f"{exp['name']} {'수익률' if kind == 'ret' else '승률'} {(pick or 0) + 1}위"[:30]
+                    new_s["buy"], new_s["sell"] = group_for(row["bi"], "buy"), group_for(row["si"], "sell")
+                    S_all.append(new_s)
+                    save_lists()
+                    open_strategy(new_s["id"])
+                    st.rerun()
+                st.caption("만든 기법은 시뮬레이션 탭 목록에 추가돼요. ▶ 실행에서 같은 종목·같은 기간으로 돌리면 이 표와 같은 거래가 나와요.")
 
         tab_r, tab_w = st.tabs(["💰 수익률 높은 순", "🎯 승률 높은 순"])
         with tab_r:
@@ -1041,7 +1070,7 @@ if ss.view == "strat":
 
     dirty_box = st.container(key="top_strat")
     before = json.dumps(strat, sort_keys=True, ensure_ascii=False)
-    BLOCK_TYPES = list(bt.BLOCKS)
+    BLOCK_TYPES = [t for t in bt.BLOCKS if t not in bt.HIDDEN_BLOCKS]
 
     def cond_editor(side: str, title: str, logic_default: str):
         grp = strat[side]

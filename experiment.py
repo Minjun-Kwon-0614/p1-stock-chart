@@ -88,11 +88,10 @@ def run(df: pd.DataFrame, techs: list[tuple[str, dict]], *, start, max_size: int
 
     # 1) 기법별 의견 (오늘 종가 시점 의견 = 내일 보유 여부)
     Hm = np.zeros((T, n), bool)
-    for j, (_, s) in enumerate(techs):
+    for j, (_, s) in enumerate(techs):             # 의견은 전체 데이터로 계산 (시뮬레이션의 '의견' 블록과 같은 값)
         if progress:
             progress(0.05 * j / n, f"기법 {LETTERS[j]} 계산 중…")
-        Hm[:, j] = bt.run(df, s, start=days[0], fractional=fractional)["held"].to_numpy(bool)
-    Hm = np.vstack([Hm[1:], Hm[-1:]])
+        Hm[:, j] = bt.opinion(df, s).to_numpy(bool)[lo:]
 
     # 2) 매수 규칙·매도 규칙 → '다음 신호일' 표
     R = rules(n, max_size)
@@ -203,7 +202,7 @@ def run(df: pd.DataFrame, techs: list[tuple[str, dict]], *, start, max_size: int
     if progress:
         progress(1.0, f"완료 · {_fmt_sec(_t.time() - t0)} 걸림")
     return {
-        "top_ret": top_ret, "top_win": top_win, "singles": singles, "n_cand": P, "n_rules": nb,
+        "top_ret": top_ret, "top_win": top_win, "singles": singles, "n_cand": P, "n_rules": nb, "rules": R,
         "letters": [LETTERS[j] for j in range(n)], "per": f"{days[0]:%Y-%m-%d} ~ {days[-1]:%Y-%m-%d}",
         "bh": float(C[-1] / C[0] - 1), "min_trades": min_trades, "secs": _t.time() - t0,
         "exact_ret": cache[(best_r["bi"], best_r["si"])], "exact_win": cache[(best_w["bi"], best_w["si"])],
