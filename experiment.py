@@ -206,6 +206,7 @@ def run(df: pd.DataFrame, techs: list[tuple[str, dict]], *, start, max_size: int
         "letters": [LETTERS[j] for j in range(n)], "per": f"{days[0]:%Y-%m-%d} ~ {days[-1]:%Y-%m-%d}",
         "bh": float(C[-1] / C[0] - 1), "min_trades": min_trades, "secs": _t.time() - t0,
         "exact_ret": cache[(best_r["bi"], best_r["si"])], "exact_win": cache[(best_w["bi"], best_w["si"])],
+        "exact": {f"{i},{j}": v for (i, j), v in cache.items()},   # r26: 표에서 고른 조합의 차트용
         "rand_ret": random_win(O, best_r["hold"] or 20, costs), "rand_win": random_win(O, best_w["hold"] or 20, costs),
         "hold_ret": int(round(best_r["hold"] or 20)), "hold_win": int(round(best_w["hold"] or 20)),
     }

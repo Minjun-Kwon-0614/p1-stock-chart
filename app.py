@@ -44,7 +44,7 @@ build_html = chart_lwc.build_html
 
 # 버전 표시: 버전 1 정리(2026-12-05) 이후 수정은 P1_ver1_r1, P1_ver1_r2 … 로 올림 (REV_N을 1씩)
 VERSION = "ver1"
-REV_N = 25                 # 0 = 버전 1 정리본, 이후 업데이트마다 +1
+REV_N = 26                 # 0 = 버전 1 정리본, 이후 업데이트마다 +1
 REV = f"P1_{VERSION}" + (f"_r{REV_N}" if REV_N else "")      # 예: P1_ver1_r2
 
 st.set_page_config(page_title=REV, page_icon="📈", layout="wide")
@@ -931,20 +931,36 @@ if ss.view == "expx":
 
         def show_rank(kind: str):
             top = r["top_ret"] if kind == "ret" else r["top_win"]
-            exact = r["exact_ret"] if kind == "ret" else r["exact_win"]
-            rw = r["rand_ret"] if kind == "ret" else r["rand_win"]
-            hold = r["hold_ret"] if kind == "ret" else r["hold_win"]
-            best = top[0]
+            tkey = K(f"tbl_{kind}_{r.get('sig', '')[-8:]}_{r['n_cand']}")
+            # r26: 표에서 고른 줄(없으면 1위)을 카드·차트로 보여줌
+            sel = 0
+            try:
+                sl = (ss.get(tkey) or {}).get("selection") or {}
+                rows_ = list(sl.get("rows") or []) + [c_[0] if isinstance(c_, (list, tuple)) else c_.get("row")
+                                                      for c_ in (sl.get("cells") or [])]
+                rows_ = [i for i in rows_ if isinstance(i, int) and 0 <= i < len(top)]
+                if rows_:
+                    sel = rows_[0]
+            except Exception:
+                sel = 0
+            row = top[sel]
+            exact = (r.get("exact") or {}).get(f"{row['bi']},{row['si']}")
+            if exact is None:                          # 이전 버전 결과
+                exact, sel, row = (r["exact_ret"] if kind == "ret" else r["exact_win"]), 0, top[0]
             S_ = exact["stats"]
+            hold = int(round(S_["평균보유일"] or 20))
+            rw = ex.random_win(r["raw"].loc[exact["equity"].index[0]:, "Open"].to_numpy(float), hold, ex.DEFAULT_COSTS) \
+                if r.get("raw") is not None else None
             win_txt = "-" if S_["승률"] is None else f"{S_['승률'] * 100:.0f}%"
             rw_txt = "-" if rw is None else f"{rw * 100:.0f}%"
             min_txt = "" if kind == "ret" else f" (거래 {r['min_trades']}회 이상)"
             st.markdown(
-                f"<div style='border:1px solid #e3e6e9;border-radius:10px;padding:10px 12px;margin:6px 0;line-height:1.65'>"
-                f"<div style='font-size:12.5px;color:#666'>{'수익률' if kind == 'ret' else '승률'} 1등"
-                f"{min_txt}</div>"
-                f"<div style='font-size:15px;margin-top:2px'>매수: <b>{html.escape(best['buy'])}</b> 매수 의견일 때</div>"
-                f"<div style='font-size:15px'>매도: <b>{html.escape(best['sell'])}</b> 매도 의견일 때</div>"
+                f"<div style='border:1px solid {'#e3e6e9' if sel == 0 else '#ffd000'};border-radius:10px;padding:10px 12px;"
+                f"margin:6px 0;line-height:1.65;background:{'#fff' if sel == 0 else '#fffbe6'}'>"
+                f"<div style='font-size:12.5px;color:#666'>{'수익률' if kind == 'ret' else '승률'} {sel + 1}위"
+                f"{min_txt}{'' if sel == 0 else ' · 표에서 고른 조합 (같은 줄을 다시 누르면 1위로)'}</div>"
+                f"<div style='font-size:15px;margin-top:2px'>매수: <b>{html.escape(row['buy'])}</b> 매수 의견일 때</div>"
+                f"<div style='font-size:15px'>매도: <b>{html.escape(row['sell'])}</b> 매도 의견일 때</div>"
                 f"<div style='font-size:14px;margin-top:4px'>수익률 <b style='color:{colr(S_['총수익률'])}'>{pc(S_['총수익률'])}</b> · "
                 f"승률 <b>{win_txt}</b> · 거래 {S_['거래횟수']}회 · 최대낙폭 {pc(S_['최대낙폭'])}</div>"
                 f"<div style='font-size:12.5px;color:#555;margin-top:2px'>아무 날이나 사서 {hold}거래일 들고 있었을 때 이긴 비율 {rw_txt}</div></div>",
@@ -976,12 +992,14 @@ if ss.view == "expx":
             except AttributeError:
                 sty = tb.style.applymap(tint, subset=["수익률(%)"])
             sty = sty.format({"수익률(%)": "{:+.1f}", "승률(%)": "{:.0f}", "최대낙폭(%)": "{:.1f}", "보유비중(%)": "{:.0f}"}, na_rep="-")
-            st.dataframe(sty, hide_index=True, height=min(38 + 35 * len(tb), 420))
-            if r.get("rules") and r.get("tech_keys"):      # r24: 시뮬레이션으로 보내기
-                pick = st.selectbox("시뮬레이션으로 보낼 조합", range(len(top)), key=K(f"send_{kind}"),
-                                    format_func=lambda i: f"{i + 1}위 · 매수 {top[i]['buy']} / 매도 {top[i]['sell']}")
-                if st.button("📊 이 조합을 시뮬레이션 기법으로 만들기", key=K(f"sendbtn_{kind}")):
-                    row = top[pick or 0]
+            st.caption("표에서 줄을 누르면 위 카드·차트가 그 조합으로 바뀌어요.")
+            kw_ = dict(hide_index=True, height=min(38 + 35 * len(tb), 420), key=tkey, on_select="rerun")
+            try:
+                st.dataframe(sty, selection_mode=["single-cell", "single-row"], **kw_)
+            except Exception:
+                st.dataframe(sty, selection_mode="single-row", **kw_)
+            if r.get("rules") and r.get("tech_keys"):      # r24: 시뮬레이션으로 보내기 (r26: 고른 조합을 보냄)
+                if st.button(f"📊 이 조합({sel + 1}위)을 시뮬레이션 기법으로 만들기", key=K(f"sendbtn_{kind}")):
                     keys_ = r["tech_keys"]
 
                     def cond_for(key, side):
@@ -998,7 +1016,7 @@ if ss.view == "expx":
 
                     S_all = strategies()
                     new_s = bt.new_strategy(len(S_all) + 1)
-                    new_s["name"] = f"{exp['name']} {'수익률' if kind == 'ret' else '승률'} {(pick or 0) + 1}위"[:30]
+                    new_s["name"] = f"{exp['name']} {'수익률' if kind == 'ret' else '승률'} {sel + 1}위"[:30]
                     new_s["buy"], new_s["sell"] = group_for(row["bi"], "buy"), group_for(row["si"], "sell")
                     S_all.append(new_s)
                     save_lists()
