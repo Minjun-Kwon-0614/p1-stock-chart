@@ -91,6 +91,24 @@ def pair_mdd(buyM: np.ndarray, sellM: np.ndarray, pairs: list, O: np.ndarray, C:
     return mdd
 
 
+class _Clock:
+    """전체 진행률·남은 시간·완료 예상 시각을 걸린 시간 기준으로 알려준다 (r28)."""
+    def __init__(self, cb, guess: float):
+        import time
+        self.now, self.cb, self.t0, self.guess, self.f, self.last = time.time, cb, time.time(), guess, 0.0, -9.0
+
+    def __call__(self, what: str, left: float | None = None, force: bool = False):
+        """left: 앞으로 남은 시간(초). 모르면 처음 어림값에서 지난 시간을 뺀다."""
+        t = self.now()
+        if not self.cb or (not force and t - self.last < 0.3):
+            return
+        self.last, el = t, t - self.t0
+        left = max(self.guess - el, 1.0) if left is None else max(left, 0.0)
+        self.f = min(max(self.f, el / max(el + left, 1e-9)), 0.99)          # 뒤로 가지 않게
+        end = pd.Timestamp.now(tz="Asia/Seoul") + pd.Timedelta(seconds=left)
+        self.cb(self.f, f"{self.f * 100:.0f}% · 남은 시간 약 {_fmt_sec(max(left, 1))} · {end:%H:%M}쯤 완료 · {what}")
+
+
 def run(df: pd.DataFrame, techs: list[tuple[str, dict]], *, start, max_size: int = 3, min_trades: int = 5,
         fractional: bool = False, costs: dict | None = None, progress=None, top_n: int = 30) -> dict:
     """progress(진행률 0~1, 글자) 를 수시로 부른다."""
@@ -104,13 +122,15 @@ def run(df: pd.DataFrame, techs: list[tuple[str, dict]], *, start, max_size: int
     if T < 60:
         raise ValueError("실험 기간 데이터가 너무 적어요.")
     n = len(techs)
+    tick = _Clock(progress, estimate_seconds(count_candidates(n, max_size), T))
 
     # 1) 기법별 의견 (오늘 종가 시점 의견 = 내일 보유 여부)
     Hm = np.zeros((T, n), bool)
     for j, (_, s) in enumerate(techs):             # 의견은 전체 데이터로 계산 (시뮬레이션의 '의견' 블록과 같은 값)
-        if progress:
-            progress(0.05 * j / n, f"기법 {LETTERS[j]} 계산 중…")
+        tick(f"기법 {LETTERS[j]} 준비 중 ({j + 1}/{n})", force=True)
         Hm[:, j] = bt.opinion(df, s).to_numpy(bool)[lo:]
+
+    t_tech = (_t.time() - t0) / n                    # 기법 하나 계산 시간 → 마지막 단계 시간 어림에 씀
 
     # 2) 매수 규칙·매도 규칙 → '다음 신호일' 표
     R = rules(n, max_size)
@@ -130,7 +150,10 @@ def run(df: pd.DataFrame, techs: list[tuple[str, dict]], *, start, max_size: int
     NBf = NB.astype(np.int32).ravel()                # 1차원으로 펴서 빠르게 꺼내기: [규칙 * W + 날짜]
     NSf = NS.astype(np.int32).ravel()
     lim = np.int32(T - 1)
-    chunk_b = max(1, min(nb, 1_000_000 // nb))       # 한 번에 계산할 매수 규칙 수
+    chunk_b = max(1, min(nb // 40 + 1, 100_000 // nb))   # 한 번에 계산할 매수 규칙 수 (잘게 나눠 진행률을 자주 갱신)
+    order = np.random.default_rng(0).permutation(nb).astype(np.int32)    # 섞어서 계산해야 남은 시간이 고르게 맞음
+    t_last = t_tech * top_n * 3                      # 마지막 단계(상위 조합 다시 계산) 어림
+    tick(f"조합 0 / {P:,}", force=True)
     ret_all = np.empty(P, np.float32)
     win_all = np.full(P, np.nan, np.float32)
     ntr_all = np.zeros(P, np.int32)
@@ -139,7 +162,8 @@ def run(df: pd.DataFrame, techs: list[tuple[str, dict]], *, start, max_size: int
     for b0 in range(0, nb, chunk_b):
         b1 = min(nb, b0 + chunk_b)
         m = (b1 - b0) * nb
-        boff = np.repeat(np.arange(b0, b1, dtype=np.int32) * W, nb)      # 매수 규칙 시작 위치
+        bs = order[b0:b1]
+        boff = np.repeat(bs * W, nb)                                     # 매수 규칙 시작 위치
         soff = np.tile(np.arange(nb, dtype=np.int32) * W, b1 - b0)       # 매도 규칙 시작 위치
         logc = np.zeros(m)                            # 누적 수익 (로그)
         ntr = np.zeros(m, np.int32)
@@ -165,16 +189,12 @@ def run(df: pd.DataFrame, techs: list[tuple[str, dict]], *, start, max_size: int
             ntr[act] += 1
             nwin[act] += lm > 0
             tpos[act] = x + 1
-        sl = slice(b0 * nb, b1 * nb)
+        sl = (bs[:, None].astype(np.int64) * nb + np.arange(nb)).ravel()
         ret_all[sl] = np.exp(logc) - 1
         ntr_all[sl] = ntr
         win_all[sl] = np.where(ntr > 0, nwin / np.maximum(ntr, 1), np.nan)
         done_pairs += m
-        if progress:
-            f = done_pairs / P
-            el = _t.time() - t_start
-            eta = el / f * (1 - f) if f > 0 else 0
-            progress(0.05 + 0.85 * f, f"조합 {done_pairs:,} / {P:,} ({f * 100:.0f}%) · 남은 시간 약 {_fmt_sec(eta)}")
+        tick(f"조합 {done_pairs:,} / {P:,}", (_t.time() - t_start) * (P / done_pairs - 1) + t_last)
 
     # 4) 순위 세 가지: 수익률 / 승률(거래 min_trades회 이상) / 최대낙폭(수익률 상위 MDD_POOL개 안에서, r27)
     def top_by(order_idx):
@@ -200,9 +220,10 @@ def run(df: pd.DataFrame, techs: list[tuple[str, dict]], *, start, max_size: int
     # 5) 상위 조합은 시뮬레이션 엔진으로 다시 계산 (표·카드·차트는 이 값)
     cache = {}
     pairs = list(dict.fromkeys(by_ret + by_win + by_mdd))
+    t_top = _t.time()
     for q, (i, j) in enumerate(pairs):
-        if progress and q % 5 == 0:
-            progress(0.9 + 0.1 * q / len(pairs), f"상위 조합 자세히 계산 중… {q}/{len(pairs)}")
+        per = (_t.time() - t_top) / q if q else t_tech
+        tick(f"상위 조합 정리 {q}/{len(pairs)}", per * (len(pairs) - q))
         bser, sser = pd.Series(buyM[i], index=days), pd.Series(sellM[j], index=days)
         ex_ = bt.run(df, signal_strategy(df, bser, sser, costs), start=days[0], fractional=fractional)
         cache[(i, j)] = ex_
