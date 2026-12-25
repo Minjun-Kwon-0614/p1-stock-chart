@@ -44,7 +44,7 @@ build_html = chart_lwc.build_html
 
 # 버전 표시: 버전 1 정리(2026-12-05) 이후 수정은 P1_ver1_r1, P1_ver1_r2 … 로 올림 (REV_N을 1씩)
 VERSION = "ver1"
-REV_N = 28                 # 0 = 버전 1 정리본, 이후 업데이트마다 +1
+REV_N = 29                 # 0 = 버전 1 정리본, 이후 업데이트마다 +1
 REV = f"P1_{VERSION}" + (f"_r{REV_N}" if REV_N else "")      # 예: P1_ver1_r2
 
 st.set_page_config(page_title=REV, page_icon="📈", layout="wide")
@@ -812,7 +812,8 @@ if ss.view == "exp":
         r = res_all.get(e_["id"])
         rt, rs, rc = "", "", ""
         if r:
-            v = r["exact_ret"]["stats"]["총수익률"] if "exact_ret" in r else 0.0
+            b_ = r["ranks"][r["first"]]["ret"] if "ranks" in r else []
+            v = ex.row(r, *b_[0])["ret"] if b_ else 0.0
             rt, rs, rc = f"{v * 100:+.1f}%", "수익률 1등", ("u" if v > 0 else "d" if v < 0 else "z")
         tn = (e_.get("target") or {}).get("n", "종목 미정")
         rows.append({"k": e_["id"], "n": e_["name"], "c": "", "sub": f"기법 {len(e_.get('techs', []))}개 · {tn}",
@@ -910,7 +911,7 @@ if ss.view == "expx":
                 try:
                     r = ex.run(raw_, techs, start=start_, max_size=exp["size"], fractional=(t["m"] == "COIN"),
                                progress=lambda f, txt: bar.progress(min(max(f, 0.0), 1.0), text=txt))
-                    r["target"], r["src"], r["raw"] = t, src_, raw_
+                    r["target"], r["src"] = t, src_
                     r["names"] = {ex.LETTERS[i]: opts[k] for i, k in enumerate(exp["techs"])}
                     r["tech_keys"] = list(exp["techs"])
                     r["sig"] = json.dumps(exp, sort_keys=True, ensure_ascii=False)
@@ -920,7 +921,7 @@ if ss.view == "expx":
                 bar.empty()
 
     r = ss.get("exp_results", {}).get(eid)
-    if r and "top_ret" in r:
+    if r and "ranks" in r:
         if r.get("sig") != json.dumps(exp, sort_keys=True, ensure_ascii=False):
             st.caption("⚠️ 설정을 바꿨어요. 아래는 이전 설정의 결과예요 — 다시 실행해 주세요.")
         pc = lambda v: "-" if v is None else f"{v * 100:+.1f}%"
@@ -930,9 +931,10 @@ if ss.view == "expx":
                     f"<b style='color:{colr(r['bh'])}'>{pc(r['bh'])}</b></div>", unsafe_allow_html=True)
 
         def show_rank(kind: str):
-            top = r[f"top_{kind}"]
+            with st.spinner("순위 정리 중…"):
+                top = [ex.row(r, i, j) for i, j in r["ranks"][mint][kind]]
             kname = RANKS[kind][0]
-            tkey = K(f"tbl_{kind}_{r.get('sig', '')[-8:]}_{r['n_cand']}")
+            tkey = K(f"tbl_{kind}_{mint}_{r.get('sig', '')[-8:]}_{r['n_cand']}")
             # r26: 표에서 고른 줄(없으면 1위)을 카드·차트로 보여줌
             sel = 0
             try:
@@ -945,16 +947,14 @@ if ss.view == "expx":
             except Exception:
                 sel = 0
             row = top[sel]
-            exact = (r.get("exact") or {}).get(f"{row['bi']},{row['si']}")
-            if exact is None:                          # 이전 버전 결과
-                exact, sel, row = (r["exact_win"] if kind == "win" else r["exact_ret"]), 0, top[0]
+            exact = ex.detail(r, row["bi"], row["si"])
             S_ = exact["stats"]
             hold = int(round(S_["평균보유일"] or 20))
             rw = ex.random_win(r["raw"].loc[exact["equity"].index[0]:, "Open"].to_numpy(float), hold, ex.DEFAULT_COSTS) \
                 if r.get("raw") is not None else None
             win_txt = "-" if S_["승률"] is None else f"{S_['승률'] * 100:.0f}%"
             rw_txt = "-" if rw is None else f"{rw * 100:.0f}%"
-            min_txt = "" if kind == "ret" else f" (거래 {r['min_trades']}회 이상)"
+            min_txt = f" (거래 {mint}회 이상)"
             st.markdown(
                 f"<div style='border:1px solid {'#e3e6e9' if sel == 0 else '#ffd000'};border-radius:10px;padding:10px 12px;"
                 f"margin:6px 0;line-height:1.65;background:{'#fff' if sel == 0 else '#fffbe6'}'>"
@@ -1025,18 +1025,34 @@ if ss.view == "expx":
                     st.rerun()
                 st.caption("만든 기법은 시뮬레이션 탭 목록에 추가돼요. ▶ 실행에서 같은 종목·같은 기간으로 돌리면 이 표와 같은 거래가 나와요.")
 
-        # r27: 순위 기준 고르기 — 수익률 / 승률 / 최대낙폭 (기준마다 상위 30개를 따로 뽑음)
-        RANKS = {"ret": ("수익률", "💰 수익률 높은 순", "조합 전체에서 수익률이 높은 30개예요."),
-                 "win": ("승률", "🎯 승률 높은 순", f"거래 {r['min_trades']}회 이상인 조합 전체에서 승률이 높은 30개예요."),
-                 "mdd": ("낙폭", "🛡 최대낙폭 작은 순", f"수익률 상위 {r.get('mdd_pool', 0)}개 안에서 최대낙폭이 작은 30개예요. "
-                         "전체에서 고르면 거의 사지 않는 조합이 1위가 돼서 범위를 좁혔어요.")}
-        kinds = [k for k in RANKS if r.get(f"top_{k}")]
-        if ss.get(K("rank")) not in kinds + [None]:    # 이번 결과에 없는 순위를 보고 있었다면 처음으로
-            del ss[K("rank")]
-        kind_ = st.segmented_control("순위 기준", kinds, default="ret", format_func=lambda k: RANKS[k][1],
-                                     key=K("rank")) or "ret"
-        st.caption(RANKS[kind_][2])
-        show_rank(kind_)
+        # r29: 최소 거래 횟수 → 전체 최고 기록 한 줄 → 순위 기준(수익률 / 승률 / 최대낙폭, 기준마다 상위 30개를 따로 뽑음)
+        mint = st.segmented_control("최소 거래 횟수", list(ex.MIN_TRADES), default=r["first"], format_func=lambda v: f"{v}회 이상",
+                                    key=K("mint")) or r["first"]
+        G = r["ranks"][mint]
+        if not G["n"]:
+            st.info(f"거래가 {mint}회 이상인 조합이 없어요. 최소 거래 횟수를 낮추거나 기간을 늘려 보세요.")
+        else:
+            B_ = {k: ex.row(r, *G[k][0]) for k in ("ret", "win", "mdd") if G[k]}
+            cell = lambda name, val, sub: (f"<div style='flex:1;text-align:center'><div style='font-size:11.5px;color:#777'>{name}</div>"
+                                           f"<div style='font-size:15px;font-weight:700'>{val}</div>"
+                                           f"<div style='font-size:11px;color:#777'>{sub}</div></div>")
+            st.markdown(
+                f"<div style='font-size:12.5px;color:#555;margin-top:2px'>거래 {mint}회 이상인 조합 {G['n']:,}개 중 최고 기록</div>"
+                "<div style='display:flex;gap:4px;border:1px solid #e3e6e9;border-radius:10px;padding:8px 4px;margin:4px 0 8px'>"
+                + cell("최고 수익률", pc(B_["ret"]["ret"]), f"거래 {B_['ret']['n']}회")
+                + cell("최고 승률", f"{B_['win']['win'] * 100:.0f}%", f"거래 {B_['win']['n']}회")
+                + (cell("최소 낙폭", pc(B_["mdd"]["mdd"]), f"거래 {B_['mdd']['n']}회") if "mdd" in B_ else cell("최소 낙폭", "-", "해당 없음"))
+                + "</div>", unsafe_allow_html=True)
+            RANKS = {"ret": ("수익률", "💰 수익률 높은 순", "수익률이 높은 30개예요. 표의 승률은 이 30개의 승률이라 전체 최고 승률과 달라요."),
+                     "win": ("승률", "🎯 승률 높은 순", "승률이 높은 30개예요. 승률이 같으면 수익률이 높은 쪽이 위예요."),
+                     "mdd": ("낙폭", "🛡 최대낙폭 작은 순", f"단순보유보다 많이 벌고 손실도 아닌 조합 {G['n_good']:,}개 중 낙폭이 작은 30개예요.")}
+            kind_ = st.segmented_control("순위 기준", list(RANKS), default="ret", format_func=lambda k: RANKS[k][1],
+                                         key=K("rank")) or "ret"
+            if G[kind_]:
+                st.caption(RANKS[kind_][2])
+                show_rank(kind_)
+            else:
+                st.info("단순보유보다 많이 번 조합이 없어서 낙폭 순위를 낼 수 없어요.")
         st.markdown("**기법 하나씩만 썼을 때**", unsafe_allow_html=True)
         st.dataframe(pd.DataFrame([{
             "기법": f"{x['tech']} {r['names'].get(x['tech'], '')}", "수익률(%)": round(x["ret"] * 100, 1),
