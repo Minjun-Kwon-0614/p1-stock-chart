@@ -20,6 +20,7 @@ import pandas as pd
 import backtest as bt
 
 LETTERS = string.ascii_uppercase
+MDD_POOL = 300                     # 최대낙폭 순위는 수익률 상위 몇 개 안에서 고를지
 DEFAULT_COSTS = {"fee": 0.015, "tax": 0.20, "slip": 0.05}
 
 
@@ -70,6 +71,24 @@ def _next_true(M: np.ndarray) -> np.ndarray:
     idx = np.where(M, np.arange(T, dtype=np.int32)[None, :], T).astype(np.int32)
     nxt = np.minimum.accumulate(idx[:, ::-1], axis=1)[:, ::-1]
     return np.concatenate([nxt, np.full((nb, 1), T, np.int32)], axis=1).astype(np.int16 if T < 32000 else np.int32)
+
+
+def pair_mdd(buyM: np.ndarray, sellM: np.ndarray, pairs: list, O: np.ndarray, C: np.ndarray, cb: float, cs: float) -> np.ndarray:
+    """(매수 규칙, 매도 규칙) 묶음의 최대낙폭을 날짜 순으로 한꺼번에 계산 (매일 종가 평가, 엔진과 같은 규칙)."""
+    B = buyM[[i for i, _ in pairs]]
+    S = sellM[[j for _, j in pairs]]
+    m, T = B.shape
+    pos, entry = np.zeros(m, bool), np.ones(m)
+    closed, peak, mdd = np.ones(m), np.ones(m), np.zeros(m)
+    for d in range(T - 1):
+        ex_, en = pos & S[:, d], ~pos & B[:, d]
+        closed = np.where(ex_, closed * O[d + 1] * cs / (entry * cb), closed)
+        entry = np.where(en, O[d + 1], entry)
+        pos = (pos & ~ex_) | en
+        cur = np.where(pos, closed * C[d + 1] / (entry * cb), closed)
+        np.maximum(peak, cur, out=peak)
+        np.minimum(mdd, cur / peak - 1, out=mdd)
+    return mdd
 
 
 def run(df: pd.DataFrame, techs: list[tuple[str, dict]], *, start, max_size: int = 3, min_trades: int = 5,
@@ -157,7 +176,7 @@ def run(df: pd.DataFrame, techs: list[tuple[str, dict]], *, start, max_size: int
             eta = el / f * (1 - f) if f > 0 else 0
             progress(0.05 + 0.85 * f, f"조합 {done_pairs:,} / {P:,} ({f * 100:.0f}%) · 남은 시간 약 {_fmt_sec(eta)}")
 
-    # 4) 순위 두 가지: 수익률 순 / 승률 순(거래 min_trades회 이상)
+    # 4) 순위 세 가지: 수익률 / 승률(거래 min_trades회 이상) / 최대낙폭(수익률 상위 MDD_POOL개 안에서, r27)
     def top_by(order_idx):
         return [divmod(int(f), nb) for f in order_idx[:top_n]]
     k_ = min(top_n * 4, P)
@@ -168,9 +187,19 @@ def run(df: pd.DataFrame, techs: list[tuple[str, dict]], *, start, max_size: int
     cand = np.argpartition(-wkey, k_ - 1)[:k_]
     by_win = top_by(cand[np.argsort(-wkey[cand], kind="stable")])
 
+    # 낙폭만 보면 거의 안 사는 조합이 1등이 되므로, 수익률 상위(거래 min_trades회 이상) 안에서 고른다
+    okey = np.where(ntr_all >= min_trades, ret_all, -np.inf)
+    k_ = min(MDD_POOL, P)
+    cand = np.argpartition(-okey, k_ - 1)[:k_]
+    pool = [divmod(int(f), nb) for f in cand if np.isfinite(okey[f])]
+    by_mdd = []
+    if pool:
+        dd = pair_mdd(buyM, sellM, pool, O, C, cb, cs)
+        by_mdd = [pool[q] for q in np.argsort(-dd, kind="stable")[:top_n]]
+
     # 5) 상위 조합은 시뮬레이션 엔진으로 다시 계산 (표·카드·차트는 이 값)
     cache = {}
-    pairs = list(dict.fromkeys(by_ret + by_win))
+    pairs = list(dict.fromkeys(by_ret + by_win + by_mdd))
     for q, (i, j) in enumerate(pairs):
         if progress and q % 5 == 0:
             progress(0.9 + 0.1 * q / len(pairs), f"상위 조합 자세히 계산 중… {q}/{len(pairs)}")
@@ -187,11 +216,14 @@ def run(df: pd.DataFrame, techs: list[tuple[str, dict]], *, start, max_size: int
                         "mdd": float(st_["최대낙폭"]), "expo": float(st_["보유비중"]), "hold": st_["평균보유일"]})
         if key == "ret":
             out.sort(key=lambda r: -r["ret"])
+        elif key == "mdd":                             # 낙폭 작은 순 (같으면 수익률 높은 쪽)
+            out.sort(key=lambda r: (-r["mdd"], -r["ret"]))
         else:
             out.sort(key=lambda r: (-(r["win"] if r["n"] >= min_trades and r["win"] is not None else -1), -r["ret"]))
         return out
 
     top_ret, top_win = rows(by_ret, "ret"), rows(by_win, "win")
+    top_mdd = rows(by_mdd, "mdd")
     singles = []
     for j in range(n):
         ri = R.index(((j,), 1))
@@ -202,7 +234,7 @@ def run(df: pd.DataFrame, techs: list[tuple[str, dict]], *, start, max_size: int
     if progress:
         progress(1.0, f"완료 · {_fmt_sec(_t.time() - t0)} 걸림")
     return {
-        "top_ret": top_ret, "top_win": top_win, "singles": singles, "n_cand": P, "n_rules": nb, "rules": R,
+        "top_ret": top_ret, "top_win": top_win, "top_mdd": top_mdd, "mdd_pool": len(pool), "singles": singles, "n_cand": P, "n_rules": nb, "rules": R,
         "letters": [LETTERS[j] for j in range(n)], "per": f"{days[0]:%Y-%m-%d} ~ {days[-1]:%Y-%m-%d}",
         "bh": float(C[-1] / C[0] - 1), "min_trades": min_trades, "secs": _t.time() - t0,
         "exact_ret": cache[(best_r["bi"], best_r["si"])], "exact_win": cache[(best_w["bi"], best_w["si"])],
