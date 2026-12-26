@@ -286,14 +286,30 @@ def detail(res: dict, i: int, j: int) -> dict:
     return bt.run(df, signal_strategy(df, buy, sell, res["costs"]), start=res["start"], fractional=res["fractional"])
 
 
+def longest_hold(bt_res: dict) -> dict | None:
+    """가장 오래 들고 있었던 거래 (지금도 보유 중인 것 포함). days = 거래일 수."""
+    tr, days, best = bt_res["trades"], bt_res["equity"].index, None
+    if len(tr):
+        t = tr.loc[tr["보유일"].idxmax()]
+        best = {"days": int(t["보유일"]), "a": t["매수일"], "b": t["매도일"], "open": False}
+    if bt_res["open"]:
+        a = bt_res["open"]["entry"]
+        d = len(days) - 1 - int(days.searchsorted(a))
+        if best is None or d > best["days"]:
+            best = {"days": d, "a": a, "b": days[-1], "open": True}
+    return best
+
+
 def row(res: dict, i: int, j: int) -> dict:
     """표 한 줄 (한 번 계산하면 기억)."""
     if (i, j) not in res["rows"]:
-        st_ = detail(res, i, j)["stats"]
+        d_ = detail(res, i, j)
+        st_, lh = d_["stats"], longest_hold(d_)
         res["rows"][(i, j)] = {
             "buy": rule_label(*res["rules"][i], "buy"), "sell": rule_label(*res["rules"][j], "sell"), "bi": i, "si": j,
             "ret": float(st_["총수익률"]), "win": st_["승률"], "n": int(st_["거래횟수"]),
-            "mdd": float(st_["최대낙폭"]), "expo": float(st_["보유비중"])}
+            "mdd": float(st_["최대낙폭"]), "expo": float(st_["보유비중"]),
+            "hold": st_["평균보유일"], "hmax": lh["days"] if lh else None, "hopen": bool(lh and lh["open"])}
     return res["rows"][(i, j)]
 
 

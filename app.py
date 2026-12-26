@@ -44,7 +44,7 @@ build_html = chart_lwc.build_html
 
 # 버전 표시: 버전 1 정리(2026-12-05) 이후 수정은 P1_ver1_r1, P1_ver1_r2 … 로 올림 (REV_N을 1씩)
 VERSION = "ver1"
-REV_N = 29                 # 0 = 버전 1 정리본, 이후 업데이트마다 +1
+REV_N = 30                 # 0 = 버전 1 정리본, 이후 업데이트마다 +1
 REV = f"P1_{VERSION}" + (f"_r{REV_N}" if REV_N else "")      # 예: P1_ver1_r2
 
 st.set_page_config(page_title=REV, page_icon="📈", layout="wide")
@@ -955,6 +955,14 @@ if ss.view == "expx":
             win_txt = "-" if S_["승률"] is None else f"{S_['승률'] * 100:.0f}%"
             rw_txt = "-" if rw is None else f"{rw * 100:.0f}%"
             min_txt = f" (거래 {mint}회 이상)"
+            lh_ = ex.longest_hold(exact)              # r30: 가장 오래 들고 있었던 거래
+            hold_txt = "보유한 적 없음"
+            if lh_:
+                mon = max(round((lh_["b"] - lh_["a"]).days / 30.4), 0)
+                span = f"약 {mon // 12}년 {mon % 12}개월" if mon >= 12 else f"약 {mon}개월" if mon else "한 달 미만"
+                hold_txt = (f"최대 보유 <b>{lh_['days']:,}거래일</b> ({span}, {lh_['a']:%Y-%m-%d} ~ "
+                            f"{'지금도 보유 중' if lh_['open'] else format(lh_['b'], '%Y-%m-%d')})"
+                            + ("" if S_["평균보유일"] is None else f" · 평균 {S_['평균보유일']:,.0f}거래일"))
             st.markdown(
                 f"<div style='border:1px solid {'#e3e6e9' if sel == 0 else '#ffd000'};border-radius:10px;padding:10px 12px;"
                 f"margin:6px 0;line-height:1.65;background:{'#fff' if sel == 0 else '#fffbe6'}'>"
@@ -964,6 +972,7 @@ if ss.view == "expx":
                 f"<div style='font-size:15px'>매도: <b>{html.escape(row['sell'])}</b> 매도 의견일 때</div>"
                 f"<div style='font-size:14px;margin-top:4px'>수익률 <b style='color:{colr(S_['총수익률'])}'>{pc(S_['총수익률'])}</b> · "
                 f"승률 <b>{win_txt}</b> · 거래 {S_['거래횟수']}회 · 최대낙폭 {pc(S_['최대낙폭'])}</div>"
+                f"<div style='font-size:12.5px;color:#555;margin-top:2px'>{hold_txt}</div>"
                 f"<div style='font-size:12.5px;color:#555;margin-top:2px'>아무 날이나 사서 {hold}거래일 들고 있었을 때 이긴 비율 {rw_txt}</div></div>",
                 unsafe_allow_html=True)
             raw_ = r.get("raw")
@@ -985,14 +994,16 @@ if ss.view == "expx":
             tb = pd.DataFrame([{
                 "순위": i + 1, "매수 (매수 의견)": x["buy"], "매도 (매도 의견)": x["sell"],
                 "수익률(%)": round(x["ret"] * 100, 1), "승률(%)": None if x["win"] is None else round(x["win"] * 100),
-                "거래": x["n"], "최대낙폭(%)": round(x["mdd"] * 100, 1), "보유비중(%)": round(x["expo"] * 100),
+                "거래": x["n"], "최대낙폭(%)": round(x["mdd"] * 100, 1), "최대보유(거래일)": x["hmax"],
+                "평균보유(거래일)": None if x["hold"] is None else round(x["hold"]), "보유비중(%)": round(x["expo"] * 100),
             } for i, x in enumerate(top)])
             tint = lambda v: f"color: {UP}; font-weight: 600" if v > 0 else (f"color: {DOWN}; font-weight: 600" if v < 0 else "")
             try:
                 sty = tb.style.map(tint, subset=["수익률(%)"])
             except AttributeError:
                 sty = tb.style.applymap(tint, subset=["수익률(%)"])
-            sty = sty.format({"수익률(%)": "{:+.1f}", "승률(%)": "{:.0f}", "최대낙폭(%)": "{:.1f}", "보유비중(%)": "{:.0f}"}, na_rep="-")
+            sty = sty.format({"수익률(%)": "{:+.1f}", "승률(%)": "{:.0f}", "최대낙폭(%)": "{:.1f}", "최대보유(거래일)": "{:,.0f}",
+                              "평균보유(거래일)": "{:,.0f}", "보유비중(%)": "{:.0f}"}, na_rep="-")
             st.caption("표에서 줄을 누르면 위 카드·차트가 그 조합으로 바뀌어요.")
             kw_ = dict(hide_index=True, height=min(38 + 35 * len(tb), 420), key=tkey, on_select="rerun")
             try:
