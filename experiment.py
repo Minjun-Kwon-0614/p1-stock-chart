@@ -478,3 +478,89 @@ def run_numbers(df: pd.DataFrame, bases: list[str], *, start, fractional: bool =
         progress(1.0, f"완료 · {_fmt_sec(_t.time() - t0)} 걸림")
     return {"bases": out, "raw": df, "start": df.index[lo], "fractional": fractional, "bh": float(C[-1] / C[0] - 1),
             "per": f"{df.index[lo]:%Y-%m-%d} ~ {df.index[-1]:%Y-%m-%d}", "secs": _t.time() - t0}
+
+
+# ================================================================ 상승장·하락장 판단 (r37)
+# 상승장 = 종가가 두 이평선 모두 위, 하락장 = 둘 다 아래, 그 사이 = 직전 판단 유지. 두 선이 같으면 이평선 하나로 판단
+TREND = (20, 40, 60, 100, 150, 200, 250)
+
+
+def trend_label(x: int, y: int) -> str:
+    return f"{x}일선" if x == y else f"{x}일선 + {y}일선"
+
+
+def trend_state(close: pd.Series, x: int, y: int) -> pd.Series:
+    """그날 종가로 내린 판단: 1 상승장 / −1 하락장 / NaN 아직 모름"""
+    a, b = close.rolling(x, min_periods=x).mean(), close.rolling(y, min_periods=y).mean()
+    ok = a.notna() & b.notna()
+    s = pd.Series(np.nan, index=close.index)
+    s[ok & (close > a) & (close > b)] = 1.0
+    s[ok & (close < a) & (close < b)] = -1.0
+    return s.ffill()
+
+
+def trend_spec(x: int, y: int) -> dict:
+    """상승장 판단 다음 날 시가에 사고, 하락장 판단 다음 날 시가에 팔기 (하락장은 쉬기)"""
+    s = {**bt.effective(bt.new_strategy(1)), "kind": "custom", "stop": 0.0, "take": 0.0, "max_hold": 0}
+    s["buy"] = {"logic": "and", "conds": [{"id": f"u{n}", "type": "above_ma", "n": n} for n in sorted({x, y})]}
+    s["sell"] = {"logic": "and", "conds": [{"id": f"d{n}", "type": "below_ma", "n": n} for n in sorted({x, y})]}
+    return s
+
+
+def run_trend(df: pd.DataFrame, *, start, fractional: bool = False, progress=None) -> dict:
+    """이평선 두 개로 장을 판단하는 28가지 기준 비교. 판단은 종가로, 채점은 다음 날 시가 이후의 움직임으로만 한다.
+    luck = 판단 순서를 통째로 밀어 놓은 모든 경우 중 28개의 1등이 실제 1등만큼 잘 가른 비율 (많이 시험해 생기는 우연까지 반영)."""
+    import time as _t
+    t0 = _t.time()
+    keys = [(i, j) for i in range(len(TREND)) for j in range(i, len(TREND))]
+    S = {k: trend_state(df["Close"], TREND[k[0]], TREND[k[1]]) for k in keys}
+    first = max((s.first_valid_index() or df.index[-1]) for s in S.values())
+    lo = max(int(df.index.searchsorted(pd.Timestamp(start))), int(df.index.get_loc(first)))
+    days = df.index[lo:]
+    O, C = df["Open"].to_numpy(float)[lo:], df["Close"].to_numpy(float)[lo:]
+    if len(days) < 250:
+        raise ValueError("이평선(최대 250일)을 계산하고 나면 남는 기간이 1년도 안 돼요. 더 긴 기간을 골라 주세요.")
+    # t일 종가의 판단 → t+1일 시가부터 t+2일 시가까지 (마지막 날은 종가까지)
+    r = np.log(np.append(O[2:], C[-1]) / O[1:])
+    ppy = len(days) / max((days[-1] - days[0]).days / 365.25, 0.5)            # 1년 거래일 수 (코인은 365)
+    ann = lambda v: float(np.exp(v * ppy) - 1)
+    tick, cells, Z = _Clock(progress, 0.05 * len(keys)), {}, []
+    fr = np.fft.rfft(r)
+    for q, k in enumerate(keys):
+        s = S[k].to_numpy()[lo:][:-1]
+        u = s > 0
+        x, y = TREND[k[0]], TREND[k[1]]
+        cut = np.flatnonzero(np.diff(s)) + 1
+        seg = [(a, b, s[a] > 0, float(r[a:b].sum())) for a, b in zip(np.r_[0, cut], np.r_[cut, len(s)])]
+        nu, nd = int(u.sum()), int((~u).sum())
+        d = bt.run(df, trend_spec(x, y), start=days[0], fractional=fractional)
+        c = {"x": x, "y": y, "share": nu / len(s), "turns": len(cut), "seg": seg,
+             "up": ann(r[u].mean()) if nu else None, "down": ann(r[~u].mean()) if nd else None,
+             "up_hit": _rate([v > 0 for _, _, w, v in seg if w]), "down_hit": _rate([v < 0 for _, _, w, v in seg if not w]),
+             "ret": float(d["stats"]["총수익률"]), "mdd": float(d["stats"]["최대낙폭"]), "n": int(d["stats"]["거래횟수"])}
+        c["gap"] = c["up"] - c["down"] if nu and nd else None
+        if nu and nd:                                                        # 모든 밀기에 대한 '상승장 평균 − 하락장 평균'
+            up_sum = np.fft.irfft(fr * np.conj(np.fft.rfft(u.astype(float))), len(r))
+            g = up_sum / nu - (r.sum() - up_sum) / nd
+            Z.append((g - g.mean()) / (g.std() or 1.0))
+        cells[k] = c
+        tick(f"{trend_label(x, y)} {q + 1}/{len(keys)}", (_t.time() - t0) * (len(keys) / (q + 1) - 1))
+    for (i, j), c in cells.items():
+        near = {(min(a, b), max(a, b)) for a in range(i - 1, i + 2) for b in range(j - 1, j + 2)}
+        v = [cells[k]["gap"] for k in near if k in cells and cells[k]["gap"] is not None]
+        c["around"] = float(np.median(v)) if v else None
+    pool = [k for k, c in cells.items() if c["gap"] is not None and c["turns"] >= 6] or [k for k, c in cells.items() if c["gap"] is not None]
+    if not pool:
+        raise ValueError("이 기간에는 장이 한 번도 바뀌지 않아서 비교할 수 없어요. 더 긴 기간을 골라 주세요.")
+    top = np.max(Z, axis=0)
+    if progress:
+        progress(1.0, f"완료 · {_fmt_sec(_t.time() - t0)} 걸림")
+    return {"cells": cells, "best": max(pool, key=lambda k: (cells[k]["around"], cells[k]["gap"])),
+            "top": max(pool, key=lambda k: cells[k]["gap"]), "luck": float((top >= top[0] - 1e-12).mean()),
+            "raw": df, "start": days[0], "days": days, "fractional": fractional, "bh": float(C[-1] / C[0] - 1),
+            "bh_mdd": float((C / np.maximum.accumulate(C) - 1).min()), "bh_ann": ann(r.mean()),
+            "per": f"{days[0]:%Y-%m-%d} ~ {days[-1]:%Y-%m-%d}", "secs": _t.time() - t0}
+
+
+def _rate(v: list) -> float | None:
+    return sum(v) / len(v) if v else None

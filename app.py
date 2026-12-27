@@ -45,7 +45,7 @@ build_html = chart_lwc.build_html
 
 # 버전 표시: 버전 1 정리(2026-12-05) 이후 수정은 P1_ver1_r1, P1_ver1_r2 … 로 올림 (REV_N을 1씩)
 VERSION = "ver1"
-REV_N = 36                 # 0 = 버전 1 정리본, 이후 업데이트마다 +1
+REV_N = 37                 # 0 = 버전 1 정리본, 이후 업데이트마다 +1
 REV = f"P1_{VERSION}" + (f"_r{REV_N}" if REV_N else "")      # 예: P1_ver1_r2
 
 st.set_page_config(page_title=REV, page_icon="📈", layout="wide")
@@ -810,18 +810,19 @@ def tech_spec(key: str):
     return bt.effective(s_) if s_ else None
 
 
-def exp_chart(raw_, exact, market: str):
+def exp_chart(raw_, exact, market: str, marks: list | None = None, start=None, lines: dict | None = None):
     """매수▲·매도▼ 표시가 있는 차트 (실험 결과·숫자 비교 공통)"""
-    mk_ = []
-    for _, t_ in exact["trades"].iterrows():
+    mk_ = list(marks or [])
+    for _, t_ in (exact["trades"].iterrows() if exact else ()):
         mk_.append({"time": f"{t_['매수일']:%Y-%m-%d}", "position": "belowBar", "color": UP, "shape": "arrowUp", "text": "매수"})
         mk_.append({"time": f"{t_['매도일']:%Y-%m-%d}", "position": "aboveBar", "color": DOWN, "shape": "arrowDown", "text": "매도"})
-    if exact["open"]:
+    if exact and exact["open"]:
         mk_.append({"time": f"{exact['open']['entry']:%Y-%m-%d}", "position": "belowBar", "color": UP,
                     "shape": "arrowUp", "text": "매수"})
     mk_.sort(key=lambda d: d["time"])
     med_ = float(raw_["Close"].tail(250).median())
-    html_, h_ = build_html(raw_, exact["equity"].index[0], chart_type="캔들", mas={}, ma_colors={},
+    html_, h_ = build_html(raw_, start if start is not None else exact["equity"].index[0], chart_type="캔들",
+                           mas=lines or {}, ma_colors=dict(zip(lines or {}, ("#f59e0b", "#7c3aed"))),
                            bb=None, ich=None, panels=["거래량"], lower={}, vol_ma=ind.sma(raw_["Volume"], 20),
                            log_y=False, up=UP, down=DOWN, main_h=300, pane_h=80, markers=mk_,
                            prec=2 if market == "US" else (0 if med_ >= 1000 else 2 if med_ >= 1 else 4))
@@ -970,6 +971,122 @@ def number_view(exp: dict, K):
     exp_chart(q["raw"], bt.run(q["raw"], ex.num_spec(c["key"]), start=q["start"], fractional=q["fractional"]), q["target"]["m"])
 
 
+def trend_view(exp: dict, K):
+    """상승장·하락장 판단 (r37): 이평선 두 개로 장을 나누는 28가지 기준을 비교한다."""
+    eid = exp["id"]
+    st.caption("이평선으로 상승장·하락장을 얼마나 잘 가려내는지 시험해요. 기법은 안 쓰고 종목과 기간만 써요.")
+    with st.expander("❓ 어떻게 보면 되나요?"):
+        st.markdown(
+            "**판단 규칙** (두 이평선을 x일선, y일선이라고 하면)\n\n"
+            "- 종가가 **둘 다 위** → 상승장\n- 종가가 **둘 다 아래** → 하락장\n- **그 사이** → 직전 판단 그대로\n\n"
+            "**채점**: 판단한 날의 움직임은 빼고 **다음 날 시가부터** 실제로 어땠는지만 봐요.\n\n"
+            "1. **구분력** = 상승장일 때 연 수익률 − 하락장일 때 연 수익률. 클수록 잘 가려낸 거예요.\n"
+            "2. **숫자판**에서 빨간 칸이 모여 있으면 믿을 만하고, 한 칸만 진하면 우연일 수 있어요.\n"
+            "3. **우연일 가능성**이 5%보다 낮으면 우연으로 보기 어렵고, 20%가 넘으면 믿기 어려워요.\n"
+            "4. **상승장에만 보유**는 하락장에 쉬었을 때의 성적이에요. 수익률뿐 아니라 **낙폭이 줄었는지**도 보세요.\n\n"
+            "**추천(★)**은 1등이 아니라 옆 칸까지 고르게 잘 가려낸 기준이에요.")
+    t = exp.get("target")
+    if st.button("📈 장 판단 실험 실행", type="primary", key=K("tgo"), disabled=not t):
+        with st.spinner("데이터 불러오는 중…"):
+            raw_, _, _ = load_target(t)
+        if raw_.empty:
+            st.error(f"{t['n']} 데이터를 불러오지 못했어요.")
+        else:
+            yrs = {"3년": 3, "5년": 5, "10년": 10}.get(exp["per"])
+            bar = st.progress(0.0, text="계산 시작…")
+            try:
+                q = ex.run_trend(raw_, fractional=(t["m"] == "COIN"),
+                                 start=raw_.index[-1] - pd.DateOffset(years=yrs) if yrs else raw_.index[0],
+                                 progress=lambda f, x: bar.progress(min(max(f, 0.0), 1.0), text=x))
+                q["target"], q["set"] = dict(t), exp["per"]
+                ss.setdefault("trend_results", {})[eid] = q
+            except Exception as e:
+                st.error(f"계산 실패: {e}")
+            bar.empty()
+    q = ss.get("trend_results", {}).get(eid)
+    if not q:
+        return
+    if q["target"] != t or q["set"] != exp["per"]:
+        st.caption("⚠️ 종목이나 기간을 바꿨어요. 아래는 이전 설정의 결과예요 — 다시 실행해 주세요.")
+    pc = lambda v: "-" if v is None else f"{v * 100:+,.1f}%"
+    C, T = q["cells"], ex.TREND
+    lab = lambda k: ex.trend_label(T[k[0]], T[k[1]])
+    st.markdown(f"<div style='font-size:12.5px;color:#666;margin-top:6px'>{html.escape(q['target']['n'])} · {q['per']} · 기준 {len(C)}가지 · "
+                f"단순보유 <b>{pc(q['bh'])}</b> (낙폭 {pc(q['bh_mdd'])})</div>", unsafe_allow_html=True)
+    jump_note(q)
+    lk = q["luck"]
+    verdict = ("우연으로 보기 어려워요. 이 종목은 이평선으로 장이 어느 정도 가려졌어요." if lk < 0.05 else
+               "애매해요. 다른 종목·기간에서도 비슷한지 확인해 보세요." if lk < 0.2 else
+               "이 정도 차이는 우연으로도 자주 나와요. 이 종목에서는 이평선 판단을 믿기 어려워요.")
+    (st.success if lk < 0.05 else st.info if lk < 0.2 else st.warning)(f"**우연일 가능성 약 {lk * 100:.0f}%** · {verdict}")
+
+    st.markdown("**요약**")
+    base = (T.index(200), T.index(200))
+    rows = [("★ 추천 · " + lab(q["best"]), C[q["best"]])] + ([("많이 쓰는 기준 · 200일선", C[base])] if base != q["best"] else [])
+    st.dataframe(pd.DataFrame(
+        [{"기준": n, "상승장 연 수익": pc(c["up"]), "하락장 연 수익": pc(c["down"]), "상승장에만 보유": pc(c["ret"]), "낙폭": pc(c["mdd"]),
+          "장 바뀜": f"{c['turns']}번"} for n, c in rows]
+        + [{"기준": "단순보유 (계속 보유)", "상승장 연 수익": "-", "하락장 연 수익": "-", "상승장에만 보유": pc(q["bh"]), "낙폭": pc(q["bh_mdd"]),
+            "장 바뀜": "-"}]), hide_index=True)
+
+    st.markdown("**숫자판**")
+    SHOW = {"gap": "구분력(%p)", "up": "상승장 연(%)", "down": "하락장 연(%)", "ret": "상승장만 보유(%)", "mdd": "낙폭(%)", "turns": "장 바뀜"}
+    what = st.segmented_control("칸에 보여줄 값", list(SHOW), default="gap", format_func=lambda k: SHOW[k], key=K("twhat")) or "gap"
+    txt = lambda c: "-" if c[what] is None else str(c[what]) if what == "turns" else f"{c[what] * 100:,.0f}"
+    grid = pd.DataFrame([{"일선": str(a), **{str(b): (("★" if (i, j) == q["best"] else "") + txt(C[(i, j)])) if j >= i else ""
+                                           for j, b in enumerate(T)}} for i, a in enumerate(T)])
+
+    def paint(_):
+        css = pd.DataFrame("", index=grid.index, columns=grid.columns)
+        top_ = max(abs(c["gap"] or 0) for c in C.values()) or 1
+        for (i, j), c in C.items():
+            if c["gap"] is not None:
+                css.iat[i, j + 1] = f"background-color: rgba({'224,50,60' if c['gap'] > 0 else '47,111,214'},{abs(c['gap']) / top_ * 0.5 + 0.06:.2f})"
+        return css
+    tkey = K(f"tgrid_{what}_{int(q['secs'] * 1e6) % 10 ** 6}")
+    pick = q["best"]
+    try:
+        for c_ in ((ss.get(tkey) or {}).get("selection") or {}).get("cells") or []:
+            i_, col = (c_[0], c_[1]) if isinstance(c_, (list, tuple)) else (c_.get("row"), c_.get("column"))
+            if col in list(grid.columns)[1:]:
+                j_ = list(grid.columns).index(col) - 1
+                pick = (min(int(i_), j_), max(int(i_), j_))
+    except Exception:
+        pick = q["best"]
+    st.dataframe(grid.style.apply(paint, axis=None), hide_index=True, key=tkey, on_select="rerun", selection_mode="single-cell")
+    st.caption("가로·세로 = 두 이평선. 대각선 칸(예: 200과 200)은 이평선 하나로만 판단해요. 순서를 바꿔도 같아서 반쪽만 채웠어요. "
+               "색은 항상 구분력 기준이에요 (빨강 = 상승장일 때가 더 좋았음). 칸을 누르면 아래가 바뀌어요.")
+    c = C[pick]
+    tag = " · ".join(x for x in ("★ 추천" if pick == q["best"] else "", "구분력 1등" if pick == q["top"] else "") if x)
+    rate = lambda v: "-" if v is None else f"{v * 100:.0f}%"
+    ups, downs = sum(1 for g in c["seg"] if g[2]), sum(1 for g in c["seg"] if not g[2])
+    warn = []
+    if c["down"] is not None and c["down"] > 0:
+        warn.append("하락장으로 판단한 동안에도 평균적으로는 올랐어요. 이 기준으로 쉬면 수익을 놓칠 수 있어요.")
+    if c["gap"] is not None and c["gap"] <= 0:
+        warn.append("상승장으로 판단했을 때가 오히려 더 나빴어요. 이 기준은 맞지 않아요.")
+    if len(q["days"]) / (c["turns"] + 1) < 40:
+        warn.append("장이 평균 두 달도 안 돼서 바뀌어요. 상승장용·하락장용 기법을 따로 쓰기에는 너무 잦아요. 더 긴 이평선도 비교해 보세요.")
+    if c["turns"] < 6:
+        warn.append("장이 바뀐 횟수가 너무 적어서 판단하기에 부족해요.")
+    st.markdown(
+        f"<div style='border:1px solid #e3e6e9;border-radius:10px;padding:10px 12px;margin:6px 0;line-height:1.7'>"
+        f"<div style='font-size:12.5px;color:#666'>{tag or '고른 기준'}</div><div style='font-size:15px'><b>{ex.trend_label(c['x'], c['y'])}</b></div>"
+        f"<div style='font-size:14px'><b style='color:{UP}'>상승장</b> 연 {pc(c['up'])} · {ups}번 중 실제로 오른 비율 {rate(c['up_hit'])}</div>"
+        f"<div style='font-size:14px'><b style='color:{DOWN}'>하락장</b> 연 {pc(c['down'])} · {downs}번 중 실제로 내린 비율 {rate(c['down_hit'])}</div>"
+        f"<div style='font-size:14px'>상승장에만 보유 {pc(c['ret'])} (낙폭 {pc(c['mdd'])}, 거래 {c['n']}회)</div>"
+        f"<div style='font-size:12.5px;color:#555'>기간의 {c['share'] * 100:.0f}%가 상승장 · 장 바뀜 {c['turns']}번 (평균 {len(q['days']) / (c['turns'] + 1):,.0f}거래일마다)</div>"
+        + "".join(f"<div style='font-size:12.5px;color:#b26a00'>⚠️ {w}</div>" for w in warn) + "</div>", unsafe_allow_html=True)
+    marks = [{"time": f"{q['days'][a]:%Y-%m-%d}", "position": "belowBar" if w else "aboveBar", "color": UP if w else DOWN,
+              "shape": "arrowUp" if w else "arrowDown", "text": "상승장" if w else "하락장"} for a, _, w, _ in c["seg"]]
+    exp_chart(q["raw"], None, q["target"]["m"], marks=marks, start=q["start"],
+              lines={n: ind.sma(q["raw"]["Close"], n) for n in sorted({c["x"], c["y"]})})
+    with st.expander(f"장이 바뀐 기록 {len(c['seg'])}개 (최근 것부터)"):
+        st.dataframe(pd.DataFrame([{"판단한 날": f"{q['days'][a]:%Y-%m-%d}", "판단": "상승장" if w else "하락장", "거래일": b - a,
+                                    "그동안 변화": pc(float(np.exp(v) - 1)), "맞음": "○" if (v > 0) == w else "×"}
+                                   for a, b, w, v in reversed(c["seg"])]), hide_index=True, height=300)
+
+
 if ss.view == "exp":
     E = experiments()
     with st.container(key="top_exp"):
@@ -1042,7 +1159,7 @@ if ss.view == "expx":
             st.markdown(f"**🧪 {html.escape(exp['name'])}** <span style='color:gray;font-size:12px'>바꾸면 바로 저장돼요</span>",
                         unsafe_allow_html=True)
     exp["name"] = (st.text_input("실험 이름", value=exp["name"], key=K("name")).strip() or exp["name"])[:30]
-    MODE = {"mix": "🧩 조합 찾기", "num": "🔢 숫자 비교"}
+    MODE = {"mix": "🧩 조합 찾기", "num": "🔢 숫자 비교", "trend": "📈 장 판단"}
     mode = st.segmented_control("실험 종류", list(MODE), default="mix", format_func=lambda k: MODE[k], key=K("mode")) or "mix"
     opts = tech_options(exp.get("techs", []))
     exp["techs"] = [k for k in exp.get("techs", []) if k in opts]
@@ -1058,10 +1175,10 @@ if ss.view == "expx":
     PERS = ["3년", "5년", "10년", "전체"]
     exp["per"] = st.segmented_control("기간", PERS, default=exp.get("per") if exp.get("per") in PERS else "전체",
                                       key=K("per")) or exp.get("per", "전체")
-    if mode == "num":
+    if mode in ("num", "trend"):
         if json.dumps(exp, sort_keys=True, ensure_ascii=False) != before:
             save_lists()
-        number_view(exp, K)
+        (number_view if mode == "num" else trend_view)(exp, K)
         tab_bar()
         st.stop()
     exp["size"] = int(st.segmented_control(
