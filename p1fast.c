@@ -1,4 +1,4 @@
-/* 실험 탭 조합 계산 (r29). 만들기: gcc -O3 -shared -fPIC -o p1fast_v1.so p1fast.c
+/* 실험 탭 조합 계산 (r29, r31 최대 보유일 추가). 만들기: gcc -O3 -shared -fPIC -o p1fast_v2.so p1fast.c
    experiment.py가 불러 쓰고, 불러오지 못하면 같은 계산을 numpy로 한다.
    NB/NS: 규칙 x (T+1) '이 날 이후 첫 신호일' 표 (없으면 T)
    tab: [단계][날짜] = 구간 최저/최고/낙폭 (disjoint sparse table) */
@@ -7,7 +7,7 @@ typedef struct { float mn, mx, dd; } seg;
 
 void p1_run(const int16_t *NB, const int16_t *NS, int32_t T, const double *On, const double *C, const seg *tab, int32_t N,
             double cb, double cs, const int32_t *bs, int32_t nbs, int32_t nb,
-            float *ret, float *mdd, int32_t *ntr, int32_t *nwin)
+            float *ret, float *mdd, uint16_t *ntr, uint16_t *nwin, uint16_t *hmax)
 {
     const int64_t W = (int64_t)T + 1;
     const int32_t lim = T - 1;
@@ -17,7 +17,7 @@ void p1_run(const int16_t *NB, const int16_t *NS, int32_t T, const double *On, c
         for (int64_t j = 0; j < nb; j++) {
             const int16_t *S = NS + j * W;
             double closed = 1, peak = 1, dd = 0;
-            int32_t t = 0, n = 0, w = 0;
+            int32_t t = 0, n = 0, w = 0, hm = 0;
             for (;;) {
                 const int32_t e = B[t];
                 if (e >= lim) break;
@@ -41,6 +41,8 @@ void p1_run(const int16_t *NB, const int16_t *NS, int32_t T, const double *On, c
                 if (c1 > dd) dd = c1;
                 if (d > dd) dd = d;
                 if (k * mx > peak) peak = k * mx;
+                const int32_t h = open ? lim - a : x + 1 - a;     /* 산 날 ~ 판 날 거래일 수 (보유 중이면 마지막 날까지) */
+                if (h > hm) hm = h;
                 if (open) { closed = k * C[lim]; break; }
                 const double after = k * On[x] * cs;
                 n++; w += after > closed;
@@ -51,7 +53,7 @@ void p1_run(const int16_t *NB, const int16_t *NS, int32_t T, const double *On, c
                 t = x + 1;
             }
             const int64_t f = i * nb + j;
-            ret[f] = (float)(closed - 1); mdd[f] = (float)-dd; ntr[f] = n; nwin[f] = w;
+            ret[f] = (float)(closed - 1); mdd[f] = (float)-dd; ntr[f] = (uint16_t)n; nwin[f] = (uint16_t)w; hmax[f] = (uint16_t)hm;
         }
     }
 }

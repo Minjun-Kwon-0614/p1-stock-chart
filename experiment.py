@@ -78,10 +78,10 @@ def _load_fast():
     try:
         import ctypes as ct
         import os
-        fn = ct.CDLL(os.path.join(os.path.dirname(os.path.abspath(__file__)), "p1fast_v1.so")).p1_run
+        fn = ct.CDLL(os.path.join(os.path.dirname(os.path.abspath(__file__)), "p1fast_v2.so")).p1_run
         fn.restype = None
         fn.argtypes = [ct.c_void_p, ct.c_void_p, ct.c_int32, ct.c_void_p, ct.c_void_p, ct.c_void_p, ct.c_int32, ct.c_double,
-                       ct.c_double, ct.c_void_p, ct.c_int32, ct.c_int32, ct.c_void_p, ct.c_void_p, ct.c_void_p, ct.c_void_p]
+                       ct.c_double, ct.c_void_p, ct.c_int32, ct.c_int32, ct.c_void_p, ct.c_void_p, ct.c_void_p, ct.c_void_p, ct.c_void_p]
         return fn
     except Exception:
         return None
@@ -113,14 +113,14 @@ def _range_table(C: np.ndarray) -> np.ndarray:
     return tab
 
 
-def _run_numpy(NB, NS, T, On, C, tab, cb, cs, bs, nb, ret, mdd, ntr, nwin):
+def _run_numpy(NB, NS, T, On, C, tab, cb, cs, bs, nb, ret, mdd, ntr, nwin, hmax):
     """p1fast.c와 같은 계산 (예비용, 느림)."""
     W, lim = T + 1, T - 1
     NBf, NSf = NB.ravel(), NS.ravel()
     m = len(bs) * nb
     boff, soff = np.repeat(bs.astype(np.int64) * W, nb), np.tile(np.arange(nb, dtype=np.int64) * W, len(bs))
     closed, peak, dd = np.ones(m), np.ones(m), np.zeros(m)
-    n_, w_, t = np.zeros(m, np.int32), np.zeros(m, np.int32), np.zeros(m, np.int64)
+    n_, w_, h_, t = np.zeros(m, np.int32), np.zeros(m, np.int32), np.zeros(m, np.int64), np.zeros(m, np.int64)
     act = np.arange(m)
     while act.size:
         e = NBf[boff[act] + t[act]].astype(np.int64)
@@ -145,6 +145,7 @@ def _run_numpy(NB, NS, T, On, C, tab, cb, cs, bs, nb, ret, mdd, ntr, nwin):
         after = np.where(op, k * C[lim], k * On[x] * cs)
         sold = ~op
         n_[act] += sold
+        h_[act] = np.maximum(h_[act], np.where(op, lim - a, x + 1 - a))
         w_[act] += sold & (after > closed[act])
         dd[act] = np.where(op, dn, np.maximum(dn, 1 - after / pk))
         peak[act] = np.maximum(pk, after)
@@ -152,7 +153,46 @@ def _run_numpy(NB, NS, T, On, C, tab, cb, cs, bs, nb, ret, mdd, ntr, nwin):
         t[act] = x + 1
         act = act[sold]
     sl = (bs[:, None].astype(np.int64) * nb + np.arange(nb)).ravel()
-    ret[sl], mdd[sl], ntr[sl], nwin[sl] = closed - 1, -dd, n_, w_
+    ret[sl], mdd[sl], ntr[sl], nwin[sl], hmax[sl] = closed - 1, -dd, n_, w_, h_
+
+
+def _win(nwin: np.ndarray, n: np.ndarray) -> np.ndarray:
+    """승률 (거래가 없으면 −1)"""
+    return np.where(n > 0, nwin / np.maximum(n, 1).astype(np.float32), np.float32(-1))
+
+
+# 내 조건 (r31): 이름 → (화면 글자, 단위, 처음 값, 최소, 최대, 눈금)
+FILTERS = {
+    "ret": ("최소 수익률", "% 이상", 100.0, -100.0, 1e9, 10.0),
+    "win": ("최소 승률", "% 이상", 50.0, 0.0, 100.0, 1.0),
+    "mdd": ("최대 낙폭", "% 이내", 40.0, 0.0, 100.0, 1.0),
+    "n": ("최소 거래", "회 이상", 50.0, 1.0, 10000.0, 1.0),
+    "hmax": ("최대 보유일", "거래일 이내", 250.0, 1.0, 20000.0, 10.0),
+}
+SORTS = {"ret": "수익률 높은 순", "win": "승률 높은 순", "mdd": "낙폭 작은 순", "n": "거래 많은 순", "hmax": "보유 짧은 순"}
+
+
+def custom(res: dict, cond: dict, sort: str = "ret", top_n: int = 30) -> dict:
+    """전체 조합에서 켜 둔 조건(cond: {이름: 값, % 단위})에 맞는 것만 골라 sort 순으로 top_n개.
+    돌려주는 값: n(맞는 조합 수), pairs, best({ret/win/mdd: 조합}). 거래가 없는 조합은 뺀다."""
+    A, nb = res["all"], res["n_rules"]
+    ok = A["n"] >= max(int(cond.get("n", 1)), 1)
+    if "ret" in cond:
+        ok &= A["ret"] * 100 >= cond["ret"] - 1e-4
+    if "win" in cond:
+        ok &= A["nwin"].astype(np.float32) * 100 >= A["n"] * np.float32(cond["win"]) - 1e-2
+    if "mdd" in cond:
+        ok &= A["mdd"] * 100 >= -abs(cond["mdd"]) - 1e-4
+    if "hmax" in cond:
+        ok &= A["hmax"] <= int(cond["hmax"])
+    sel = np.flatnonzero(ok)
+    if not len(sel):
+        return {"n": 0, "pairs": [], "best": {}}
+    V = {"ret": A["ret"][sel], "mdd": A["mdd"][sel], "win": _win(A["nwin"][sel], A["n"][sel]),
+         "n": A["n"][sel].astype(np.float32), "hmax": -A["hmax"][sel].astype(np.float32)}
+    ix, two = np.arange(len(sel)), lambda f: divmod(int(sel[f]), nb)
+    return {"n": len(sel), "pairs": [two(f) for f in _best(ix, V[sort], V["win"] if sort == "ret" else V["ret"], top_n)],
+            "best": {k: two(_best(ix, V[k], V["win"] if k == "ret" else V["ret"], 1)[0]) for k in ("ret", "win", "mdd")}}
 
 
 def _best(sel: np.ndarray, key: np.ndarray, tie: np.ndarray, top_n: int) -> np.ndarray:
@@ -226,19 +266,19 @@ def run(df: pd.DataFrame, techs: list[tuple[str, dict]], *, start, max_size: int
     t_last = t_tech * top_n * 3                      # 마지막 단계(상위 조합 다시 계산) 어림
     tick(f"조합 0 / {P:,}", force=True)
     ret_all, mdd_all = np.empty(P, np.float32), np.empty(P, np.float32)
-    ntr_all, nwin_all = np.empty(P, np.int32), np.empty(P, np.int32)
+    ntr_all, nwin_all, hmax_all = (np.empty(P, np.uint16) for _ in range(3))
     ptr = lambda x: x.ctypes.data
     t_start = _t.time()
     for b0 in range(0, nb, chunk_b):
         bs = np.ascontiguousarray(order[b0:b0 + chunk_b])
         if fast:
             fast(ptr(NB), ptr(NS), T, ptr(O_next), ptr(C), ptr(tab), tab.shape[1], cb, cs, ptr(bs), len(bs), nb,
-                 ptr(ret_all), ptr(mdd_all), ptr(ntr_all), ptr(nwin_all))
+                 ptr(ret_all), ptr(mdd_all), ptr(ntr_all), ptr(nwin_all), ptr(hmax_all))
         else:
-            _run_numpy(NB, NS, T, O_next, C, tab, cb, cs, bs, nb, ret_all, mdd_all, ntr_all, nwin_all)
+            _run_numpy(NB, NS, T, O_next, C, tab, cb, cs, bs, nb, ret_all, mdd_all, ntr_all, nwin_all, hmax_all)
         done = min(b0 + chunk_b, nb) * nb
         tick(f"조합 {done:,} / {P:,}", (_t.time() - t_start) * (P / done - 1) + t_last)
-    win_all = np.where(ntr_all > 0, nwin_all / np.maximum(ntr_all, 1), -1.0)
+    win_all = _win(nwin_all, ntr_all)
 
     # 4) 최소 거래 횟수마다 순위 세 가지. 낙폭 순위는 '단순보유보다 더 벌고 손실도 아닌' 조합 전체에서 고른다
     #    (낙폭만 보면 거의 안 사는 조합이 1위가 됨. 기준이 조합 수와 무관해서 섞는 수를 늘려도 1위가 나빠지지 않음)
@@ -260,6 +300,7 @@ def run(df: pd.DataFrame, techs: list[tuple[str, dict]], *, start, max_size: int
         "ranks": ranks, "singles": singles, "n_cand": P, "n_rules": nb, "rules": R, "raw": df, "opinions": Hm, "start": days[0],
         "costs": costs, "fractional": fractional, "rows": {}, "letters": [LETTERS[j] for j in range(n)],
         "per": f"{days[0]:%Y-%m-%d} ~ {days[-1]:%Y-%m-%d}", "bh": bh,
+        "all": {"ret": ret_all, "mdd": mdd_all, "n": ntr_all, "nwin": nwin_all, "hmax": hmax_all},    # r31: 내 조건으로 거르기용
     }
 
     # 5) 처음 보이는 순위는 시뮬레이션 엔진으로 미리 계산 (다른 기준은 화면에서 고를 때 계산)

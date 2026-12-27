@@ -44,7 +44,7 @@ build_html = chart_lwc.build_html
 
 # 버전 표시: 버전 1 정리(2026-12-05) 이후 수정은 P1_ver1_r1, P1_ver1_r2 … 로 올림 (REV_N을 1씩)
 VERSION = "ver1"
-REV_N = 30                 # 0 = 버전 1 정리본, 이후 업데이트마다 +1
+REV_N = 31                 # 0 = 버전 1 정리본, 이후 업데이트마다 +1
 REV = f"P1_{VERSION}" + (f"_r{REV_N}" if REV_N else "")      # 예: P1_ver1_r2
 
 st.set_page_config(page_title=REV, page_icon="📈", layout="wide")
@@ -471,6 +471,8 @@ header[data-testid="stHeader"] { display: none; }
 /* 조건 카드 머리줄: 설명(왼쪽, 줄바꿈 가능) + ✕(오른쪽, 항상 보임) */
 [class*="st-key-condhdr_"] { flex-wrap: nowrap !important; align-items: center !important; }
 /* 묶는 방법 줄: 버튼 오른쪽에 작은 숫자 칸 (좁으면 다음 줄로) */
+[class*="st-key-fltrow_"] { align-items: center !important; gap: 6px !important; justify-content: flex-start !important; flex-wrap: nowrap !important; }
+[class*="st-key-fltrow_"] [data-testid="stCheckbox"] { min-width: 106px; flex: 0 0 auto; }
 [class*="st-key-logicrow_"] { align-items: center !important; gap: 6px !important; justify-content: flex-start !important; }
 [class*="st-key-condhdr_"] > div:first-child { flex: 1 1 auto !important; min-width: 0 !important; }
 [class*="st-key-condhdr_"] > div:last-child { flex: 0 0 auto !important; }
@@ -915,7 +917,9 @@ if ss.view == "expx":
                     r["names"] = {ex.LETTERS[i]: opts[k] for i, k in enumerate(exp["techs"])}
                     r["tech_keys"] = list(exp["techs"])
                     r["sig"] = json.dumps(exp, sort_keys=True, ensure_ascii=False)
-                    ss.setdefault("exp_results", {})[eid] = r
+                    for o_ in ss.setdefault("exp_results", {}).values():   # 메모리 절약: 전체 조합 값은 가장 최근 실험만 보관
+                        o_.pop("all", None)
+                    ss["exp_results"][eid] = r
                 except Exception as e:
                     st.error(f"계산 실패: {e}")
                 bar.empty()
@@ -930,11 +934,10 @@ if ss.view == "expx":
                     f"조합 {r['n_cand']:,}개 · 계산 {ex._fmt_sec(r.get('secs', 0))} · 같은 기간 단순보유 "
                     f"<b style='color:{colr(r['bh'])}'>{pc(r['bh'])}</b></div>", unsafe_allow_html=True)
 
-        def show_rank(kind: str):
+        def show_rank(kind: str, pairs: list, kname: str, min_txt: str, tag: str):
             with st.spinner("순위 정리 중…"):
-                top = [ex.row(r, i, j) for i, j in r["ranks"][mint][kind]]
-            kname = RANKS[kind][0]
-            tkey = K(f"tbl_{kind}_{mint}_{r.get('sig', '')[-8:]}_{r['n_cand']}")
+                top = [ex.row(r, i, j) for i, j in pairs]
+            tkey = K(f"tbl_{kind}_{tag}_{r.get('sig', '')[-8:]}_{r['n_cand']}")
             # r26: 표에서 고른 줄(없으면 1위)을 카드·차트로 보여줌
             sel = 0
             try:
@@ -954,7 +957,6 @@ if ss.view == "expx":
                 if r.get("raw") is not None else None
             win_txt = "-" if S_["승률"] is None else f"{S_['승률'] * 100:.0f}%"
             rw_txt = "-" if rw is None else f"{rw * 100:.0f}%"
-            min_txt = f" (거래 {mint}회 이상)"
             lh_ = ex.longest_hold(exact)              # r30: 가장 오래 들고 있었던 거래
             hold_txt = "보유한 적 없음"
             if lh_:
@@ -1036,34 +1038,75 @@ if ss.view == "expx":
                     st.rerun()
                 st.caption("만든 기법은 시뮬레이션 탭 목록에 추가돼요. ▶ 실행에서 같은 종목·같은 기간으로 돌리면 이 표와 같은 거래가 나와요.")
 
-        # r29: 최소 거래 횟수 → 전체 최고 기록 한 줄 → 순위 기준(수익률 / 승률 / 최대낙폭, 기준마다 상위 30개를 따로 뽑음)
-        mint = st.segmented_control("최소 거래 횟수", list(ex.MIN_TRADES), default=r["first"], format_func=lambda v: f"{v}회 이상",
-                                    key=K("mint")) or r["first"]
-        G = r["ranks"][mint]
-        if not G["n"]:
-            st.info(f"거래가 {mint}회 이상인 조합이 없어요. 최소 거래 횟수를 낮추거나 기간을 늘려 보세요.")
-        else:
-            B_ = {k: ex.row(r, *G[k][0]) for k in ("ret", "win", "mdd") if G[k]}
+        # 순위 기준: 수익률 / 승률 / 최대낙폭 (r27, 최소 거래 횟수 r29) + 내 조건 (r31). 모두 전체 조합에서 상위 30개를 뽑음
+        RANKS = {"ret": "💰 수익률 높은 순", "win": "🎯 승률 높은 순", "mdd": "🛡 최대낙폭 작은 순", "my": "⚙️ 내 조건"}
+        kind_ = st.segmented_control("순위 기준", list(RANKS), default="ret", format_func=lambda k: RANKS[k], key=K("rank")) or "ret"
+
+        def best_line(title: str, B_: dict):
+            """고른 범위의 최고 기록 한 줄 (최고 수익률 · 최고 승률 · 최소 낙폭)"""
             cell = lambda name, val, sub: (f"<div style='flex:1;text-align:center'><div style='font-size:11.5px;color:#777'>{name}</div>"
                                            f"<div style='font-size:15px;font-weight:700'>{val}</div>"
                                            f"<div style='font-size:11px;color:#777'>{sub}</div></div>")
             st.markdown(
-                f"<div style='font-size:12.5px;color:#555;margin-top:2px'>거래 {mint}회 이상인 조합 {G['n']:,}개 중 최고 기록</div>"
+                f"<div style='font-size:12.5px;color:#555;margin-top:2px'>{title}</div>"
                 "<div style='display:flex;gap:4px;border:1px solid #e3e6e9;border-radius:10px;padding:8px 4px;margin:4px 0 8px'>"
                 + cell("최고 수익률", pc(B_["ret"]["ret"]), f"거래 {B_['ret']['n']}회")
                 + cell("최고 승률", f"{B_['win']['win'] * 100:.0f}%", f"거래 {B_['win']['n']}회")
                 + (cell("최소 낙폭", pc(B_["mdd"]["mdd"]), f"거래 {B_['mdd']['n']}회") if "mdd" in B_ else cell("최소 낙폭", "-", "해당 없음"))
                 + "</div>", unsafe_allow_html=True)
-            RANKS = {"ret": ("수익률", "💰 수익률 높은 순", "수익률이 높은 30개예요. 표의 승률은 이 30개의 승률이라 전체 최고 승률과 달라요."),
-                     "win": ("승률", "🎯 승률 높은 순", "승률이 높은 30개예요. 승률이 같으면 수익률이 높은 쪽이 위예요."),
-                     "mdd": ("낙폭", "🛡 최대낙폭 작은 순", f"단순보유보다 많이 벌고 손실도 아닌 조합 {G['n_good']:,}개 중 낙폭이 작은 30개예요.")}
-            kind_ = st.segmented_control("순위 기준", list(RANKS), default="ret", format_func=lambda k: RANKS[k][1],
-                                         key=K("rank")) or "ret"
-            if G[kind_]:
-                st.caption(RANKS[kind_][2])
-                show_rank(kind_)
+
+        if kind_ == "my" and "all" not in r:
+            st.info("내 조건은 가장 최근에 돌린 실험에서만 쓸 수 있어요. 이 실험을 다시 실행해 주세요.")
+        elif kind_ == "my":
+            F = L.setdefault("exp_filter", {"on": ["n"], "val": {}, "sort": "ret"})     # 모든 실험이 같이 쓰고, 이 기기에 저장
+            f_old = json.dumps(F, sort_keys=True)
+            st.caption("쓸 조건만 켜세요. 꺼진 조건은 무시해요. 표의 30개가 아니라 전체 조합에서 걸러요.")
+            on_, val_ = [], dict(F.get("val", {}))
+            for k, (nm, unit, dv, lo_, hi_, step_) in ex.FILTERS.items():
+                whole = k in ("n", "hmax")
+                num = int if whole else float
+                ss.setdefault(f"flt_on_{k}", k in F.get("on", []))
+                ss.setdefault(f"flt_v_{k}", num(min(max(val_.get(k, dv), lo_), hi_)))
+                with hrow(f"fltrow_{k}"):
+                    c_on = st.checkbox(nm, key=f"flt_on_{k}")
+                    v_ = st.number_input(nm, min_value=num(lo_), max_value=num(hi_), step=num(step_), key=f"flt_v_{k}",
+                                         format="%d" if whole else "%.0f" if k == "ret" else "%.1f", label_visibility="collapsed",
+                                         width=110, disabled=not c_on)
+                    st.markdown(f"<span style='font-size:13px;color:#555;white-space:nowrap'>{unit}</span>", unsafe_allow_html=True)
+                val_[k] = num(v_ if v_ is not None else dv)
+                if c_on:
+                    on_.append(k)
+            so_ = st.selectbox("정렬", list(ex.SORTS), index=list(ex.SORTS).index(F.get("sort", "ret")),
+                               format_func=lambda k: ex.SORTS[k], key="flt_sort")
+            F.update(on=on_, val=val_, sort=so_)
+            if json.dumps(F, sort_keys=True) != f_old:
+                save_lists()
+            cond_ = {k: val_[k] for k in on_}
+            got = ex.custom(r, cond_, so_)
+            desc_ = " · ".join(f"{ex.FILTERS[k][0]} {'−' if k == 'mdd' and v else ''}{v:,g}{ex.FILTERS[k][1]}" for k, v in cond_.items()) or "조건 없음"
+            if not got["n"]:
+                st.info(f"조합 {r['n_cand']:,}개 중 조건에 모두 맞는 조합이 없어요 ({desc_}). 숫자를 조금 풀거나 조건을 하나 꺼 보세요.")
             else:
-                st.info("단순보유보다 많이 번 조합이 없어서 낙폭 순위를 낼 수 없어요.")
+                best_line(f"조건에 맞는 조합 <b>{got['n']:,}개</b> / 전체 {r['n_cand']:,}개 · {desc_}",
+                          {k: ex.row(r, *p_) for k, p_ in got["best"].items()})
+                show_rank("my", got["pairs"], "내 조건", f" ({ex.SORTS[so_]})",
+                          f"{abs(hash((tuple(sorted(cond_.items())), so_))) % 10 ** 8}")
+        else:
+            mint = st.segmented_control("최소 거래 횟수", list(ex.MIN_TRADES), default=r["first"], format_func=lambda v: f"{v}회 이상",
+                                        key=K("mint")) or r["first"]
+            G = r["ranks"][mint]
+            NOTE = {"ret": "수익률이 높은 30개예요. 표의 승률은 이 30개의 승률이라 전체 최고 승률과 달라요.",
+                    "win": "승률이 높은 30개예요. 승률이 같으면 수익률이 높은 쪽이 위예요.",
+                    "mdd": f"단순보유보다 많이 벌고 손실도 아닌 조합 {G['n_good']:,}개 중 낙폭이 작은 30개예요."}
+            if not G["n"]:
+                st.info(f"거래가 {mint}회 이상인 조합이 없어요. 최소 거래 횟수를 낮추거나 기간을 늘려 보세요.")
+            else:
+                best_line(f"거래 {mint}회 이상인 조합 {G['n']:,}개 중 최고 기록", {k: ex.row(r, *G[k][0]) for k in ("ret", "win", "mdd") if G[k]})
+                if G[kind_]:
+                    st.caption(NOTE[kind_])
+                    show_rank(kind_, G[kind_], {"ret": "수익률", "win": "승률", "mdd": "낙폭"}[kind_], f" (거래 {mint}회 이상)", str(mint))
+                else:
+                    st.info("단순보유보다 많이 번 조합이 없어서 낙폭 순위를 낼 수 없어요.")
         st.markdown("**기법 하나씩만 썼을 때**", unsafe_allow_html=True)
         st.dataframe(pd.DataFrame([{
             "기법": f"{x['tech']} {r['names'].get(x['tech'], '')}", "수익률(%)": round(x["ret"] * 100, 1),
