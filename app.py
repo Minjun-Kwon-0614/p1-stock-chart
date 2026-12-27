@@ -45,7 +45,7 @@ build_html = chart_lwc.build_html
 
 # 버전 표시: 버전 1 정리(2026-12-05) 이후 수정은 P1_ver1_r1, P1_ver1_r2 … 로 올림 (REV_N을 1씩)
 VERSION = "ver1"
-REV_N = 34                 # 0 = 버전 1 정리본, 이후 업데이트마다 +1
+REV_N = 35                 # 0 = 버전 1 정리본, 이후 업데이트마다 +1
 REV = f"P1_{VERSION}" + (f"_r{REV_N}" if REV_N else "")      # 예: P1_ver1_r2
 
 st.set_page_config(page_title=REV, page_icon="📈", layout="wide")
@@ -771,15 +771,18 @@ def experiments() -> list:
     return L.setdefault("experiments", [])
 
 
-def tech_options() -> dict:
+def tech_options(chosen=()) -> dict:
     """실험에 쓸 수 있는 기법: 기본 기법 1~10 → 내 기법 → 시뮬레이션 탭에서 만든 기법"""
     opts = {f"p:{k}": bt.preset_label(k) for k, v in bt.PRESETS.items() if not v.get("tbd")}
     for s_ in strategies():
         if s_.get("kind", "custom") == "custom":
             opts[f"s:{s_['id']}"] = f"시뮬레이션 · {s_['name']}"
-    for k in L.get("variants", []):                  # 숫자 비교에서 골라 넣은 기법 (r34)
-        if ex.num_label(k):
-            opts[k] = f"숫자 · {ex.num_label(k)}"
+    latest = {}                                      # 숫자 비교에서 넣은 기법: 기본 기법마다 하나만 (r35)
+    for k in [*L.get("variants", []), *chosen]:      # 이 실험에서 고른 것 > 가장 최근에 넣은 것
+        if k.startswith("v:") and ex.num_label(k):
+            latest[k.split(":")[1]] = k
+    for k in latest.values():
+        opts[k] = f"숫자 · {ex.num_label(k)}"
     return opts
 
 
@@ -826,7 +829,7 @@ def number_view(exp: dict, K):
             "2. 아래 **요약표**에서 기본값과 추천 숫자를 비교해요.\n"
             "3. **숫자판**에서 색을 봐요. 빨강은 단순보유보다 많이 번 숫자, 파랑은 적게 번 숫자예요.\n"
             "4. **빨간 칸이 모여 있으면** 숫자가 조금 달라도 통하는 기법이에요. **한 칸만 빨가면** 우연일 가능성이 커요.\n"
-            "5. 칸을 누르면 그 숫자의 결과와 차트가 나와요. 마음에 들면 **기법 목록에 넣기**를 누르고 🧩 조합 찾기로 가세요.\n\n"
+            "5. 칸을 누르면 그 숫자의 결과와 차트가 나와요. 마음에 들면 **조합 찾기에 넣기**를 누르고 🧩 조합 찾기로 가세요. 같은 기법은 마지막에 넣은 숫자 하나만 남아요.\n\n"
             "**추천(★)**은 수익률 1등이 아니라, **옆 칸들까지 고르게 좋은** 숫자예요. (자신과 옆 칸 최대 9칸의 중간값이 가장 큰 칸)")
     names = {b: f"기법{b[1:]} · {v[0]}" for b, v in ex.NUM.items()}
     bases = st.multiselect("숫자를 바꿔 볼 기법", list(names), default=list(names), format_func=lambda b: names[b], key=K("nbases"))
@@ -861,22 +864,19 @@ def number_view(exp: dict, K):
 
     def put(keys: list):
         """고른 숫자 기법을 목록에 넣고, 이 실험의 조합 찾기 기법에서 같은 기법 자리를 바꾼다."""
-        V = L.setdefault("variants", [])
         full = []
         for k in keys:
-            if k not in V:
-                V.append(k)
             b = k.split(":")[1]
-            at = next((i for i, x in enumerate(exp["techs"]) if x == f"p:{b}" or x.startswith(f"v:{b}:")), None)
-            if at is not None:
-                exp["techs"][at] = k
+            same = [i for i, x in enumerate(exp["techs"]) if x.startswith(f"v:{b}:")] or \
+                   [i for i, x in enumerate(exp["techs"]) if x == f"p:{b}"]
+            if same:                                 # 같은 기법이 있으면 그 자리를 마지막 숫자로 바꿈
+                exp["techs"][same[0]] = k
             elif len(exp["techs"]) < 10:
                 exp["techs"].append(k)
             else:
                 full.append(ex.num_label(k))
-        exp["techs"] = list(dict.fromkeys(exp["techs"]))
-        used = {x for e_ in experiments() for x in e_.get("techs", [])}
-        L["variants"] = [x for i, x in enumerate(V) if x in used or i >= len(V) - 20]    # 안 쓰는 옛 숫자는 최근 20개만 남김
+            used = {x for e_ in experiments() for x in e_.get("techs", [])}      # 다른 실험이 쓰는 숫자는 지우지 않음
+            L["variants"] = [x for x in L.get("variants", []) if x != k and (not x.startswith(f"v:{b}:") or x in used)] + [k]
         ss.pop(K("techs"), None)
         save_lists()
         ss[K("nmsg")] = (f"{len(keys) - len(full)}개를 🧩 조합 찾기의 기법에 넣었어요. 위의 실험 종류에서 조합 찾기를 눌러 확인하세요."
@@ -892,7 +892,7 @@ def number_view(exp: dict, K):
         "거래": v["cells"][v["best"]]["n"], "낙폭": pc(v["cells"][v["best"]]["mdd"]),
         "단순보유 이긴 칸": f"{sum(c['ret'] > q['bh'] for c in v['cells'].values())}/{len(v['cells'])}"} for b, v in B.items()]), hide_index=True)
     st.caption("'단순보유 이긴 칸'이 많을수록 숫자에 덜 민감한 기법이에요.")
-    if st.button(f"★ 추천 숫자 {len(B)}개 모두 기법 목록에 넣기", key=K("nall")):
+    if st.button(f"★ 추천 숫자 {len(B)}개 모두 🧩 조합 찾기에 넣기", key=K("nall")):
         put([v["cells"][v["best"]]["key"] for v in B.values()])
 
     st.markdown("**숫자판**")
@@ -939,7 +939,7 @@ def number_view(exp: dict, K):
         + ("<div style='font-size:12.5px;color:#b26a00'>⚠️ 옆 숫자보다 혼자 많이 높아요. 우연히 맞은 숫자일 수 있어요.</div>" if lonely else "")
         + ("<div style='font-size:12.5px;color:#b26a00'>⚠️ 거래가 10번도 안 돼서 판단하기에 부족해요.</div>" if c["n"] < 10 else "")
         + "</div>", unsafe_allow_html=True)
-    if st.button(f"➕ {ex.num_label(c['key'])} 기법 목록에 넣기", key=K("nadd")):
+    if st.button(f"➕ {ex.num_label(c['key'])} 🧩 조합 찾기에 넣기", key=K("nadd")):
         put([c["key"]])
     exp_chart(q["raw"], bt.run(q["raw"], ex.num_spec(c["key"]), start=q["start"], fractional=q["fractional"]), q["target"]["m"])
 
@@ -1018,7 +1018,7 @@ if ss.view == "expx":
     exp["name"] = (st.text_input("실험 이름", value=exp["name"], key=K("name")).strip() or exp["name"])[:30]
     MODE = {"mix": "🧩 조합 찾기", "num": "🔢 숫자 비교"}
     mode = st.segmented_control("실험 종류", list(MODE), default="mix", format_func=lambda k: MODE[k], key=K("mode")) or "mix"
-    opts = tech_options()
+    opts = tech_options(exp.get("techs", []))
     exp["techs"] = [k for k in exp.get("techs", []) if k in opts]
     if mode == "mix":
         exp["techs"] = st.multiselect("섞어 볼 기법 (최대 10개)", list(opts), default=exp["techs"], format_func=lambda k: opts[k],
