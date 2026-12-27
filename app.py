@@ -44,7 +44,7 @@ build_html = chart_lwc.build_html
 
 # 버전 표시: 버전 1 정리(2026-12-05) 이후 수정은 P1_ver1_r1, P1_ver1_r2 … 로 올림 (REV_N을 1씩)
 VERSION = "ver1"
-REV_N = 31                 # 0 = 버전 1 정리본, 이후 업데이트마다 +1
+REV_N = 32                 # 0 = 버전 1 정리본, 이후 업데이트마다 +1
 REV = f"P1_{VERSION}" + (f"_r{REV_N}" if REV_N else "")      # 예: P1_ver1_r2
 
 st.set_page_config(page_title=REV, page_icon="📈", layout="wide")
@@ -471,8 +471,10 @@ header[data-testid="stHeader"] { display: none; }
 /* 조건 카드 머리줄: 설명(왼쪽, 줄바꿈 가능) + ✕(오른쪽, 항상 보임) */
 [class*="st-key-condhdr_"] { flex-wrap: nowrap !important; align-items: center !important; }
 /* 묶는 방법 줄: 버튼 오른쪽에 작은 숫자 칸 (좁으면 다음 줄로) */
-[class*="st-key-fltrow_"] { align-items: center !important; gap: 6px !important; justify-content: flex-start !important; flex-wrap: nowrap !important; }
-[class*="st-key-fltrow_"] [data-testid="stCheckbox"] { min-width: 106px; flex: 0 0 auto; }
+[class*="st-key-fltrow_"] { align-items: center !important; gap: 4px !important; justify-content: flex-start !important; flex-wrap: nowrap !important; }
+[class*="st-key-fltrow_"] [data-testid="stCheckbox"] { min-width: 102px; flex: 0 0 auto; }
+[class*="st-key-fltrow_"] button { min-width: 34px !important; padding: 0 !important; min-height: 38px; }
+[class*="st-key-fltrow_"] input { padding: 0 6px !important; text-align: center; }
 [class*="st-key-logicrow_"] { align-items: center !important; gap: 6px !important; justify-content: flex-start !important; }
 [class*="st-key-condhdr_"] > div:first-child { flex: 1 1 auto !important; min-width: 0 !important; }
 [class*="st-key-condhdr_"] > div:last-child { flex: 0 0 auto !important; }
@@ -1060,7 +1062,15 @@ if ss.view == "expx":
         elif kind_ == "my":
             F = L.setdefault("exp_filter", {"on": ["n"], "val": {}, "sort": "ret"})     # 모든 실험이 같이 쓰고, 이 기기에 저장
             f_old = json.dumps(F, sort_keys=True)
-            st.caption("쓸 조건만 켜세요. 꺼진 조건은 무시해요. 표의 30개가 아니라 전체 조합에서 걸러요.")
+            st.caption("숫자를 바꾸면 그 조건이 저절로 켜져요. 체크를 끄면 무시해요. 표의 30개가 아니라 전체 조합에서 걸러요. 보유일은 거래일(약 20일 = 한 달) 기준이에요.")
+
+            def flt_step(k, up):                      # −/＋ 버튼: 값 한 칸 옮기고 조건 켜기
+                ss[f"flt_v_{k}"] = type(ss[f"flt_v_{k}"])(ex.step_value(k, ss[f"flt_v_{k}"], up))
+                ss[f"flt_on_{k}"] = True
+
+            def flt_typed(k):                         # 직접 입력해도 조건 켜기
+                ss[f"flt_on_{k}"] = True
+
             on_, val_ = [], dict(F.get("val", {}))
             for k, (nm, unit, dv, lo_, hi_, step_) in ex.FILTERS.items():
                 whole = k in ("n", "hmax")
@@ -1069,10 +1079,12 @@ if ss.view == "expx":
                 ss.setdefault(f"flt_v_{k}", num(min(max(val_.get(k, dv), lo_), hi_)))
                 with hrow(f"fltrow_{k}"):
                     c_on = st.checkbox(nm, key=f"flt_on_{k}")
+                    st.button("−", key=f"flt_dn_{k}", on_click=flt_step, args=(k, False))
                     v_ = st.number_input(nm, min_value=num(lo_), max_value=num(hi_), step=num(step_), key=f"flt_v_{k}",
                                          format="%d" if whole else "%.0f" if k == "ret" else "%.1f", label_visibility="collapsed",
-                                         width=110, disabled=not c_on)
-                    st.markdown(f"<span style='font-size:13px;color:#555;white-space:nowrap'>{unit}</span>", unsafe_allow_html=True)
+                                         width=78, on_change=flt_typed, args=(k,))
+                    st.button("＋", key=f"flt_up_{k}", on_click=flt_step, args=(k, True))
+                    st.markdown(f"<span style='font-size:12px;color:#555;white-space:nowrap'>{unit}</span>", unsafe_allow_html=True)
                 val_[k] = num(v_ if v_ is not None else dv)
                 if c_on:
                     on_.append(k)
