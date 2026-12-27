@@ -377,3 +377,104 @@ def _fmt_sec(s: float) -> str:
 def estimate_seconds(n_cand: int, n_days: int) -> float:
     """대략적인 예상 시간 (작업 환경에서 잰 값에 서버 여유분 2배)"""
     return 4 + n_cand * n_days * (1.5e-9 if FAST else 1.0e-8) * 2
+
+
+# ================================================================ 숫자 비교 (r34): 기본 기법 하나의 숫자 두 가지를 보편적인 값 근처에서 바꿔 비교
+# 기법 → (이름, 첫째 숫자 이름, 값들, 둘째 숫자 이름, 값들, 매수·매도 조건 만들기, 짧은 표시). 가운데 값이 기본값
+_G3 = (9, 11, 14, 17, 20)
+_G4 = (12, 16, 20, 24, 28)
+_SL = (18, 22, 26, 30, 34)
+NUM = {
+    "b1": ("골든크로스", "단기선", (30, 40, 50, 60, 70), "장기선", (120, 160, 200, 240, 280),
+           lambda a, b: ({"type": "golden", "a": a, "b": b}, {"type": "dead", "a": a, "b": b}), lambda a, b: f"{a}/{b}일선"),
+    "b2": ("RSI", "기간", _G3, "매수 기준", (20, 25, 30, 35, 40),
+           lambda a, b: ({"type": "rsi_up", "x": b, "n": a}, {"type": "rsi_down", "x": 100 - b, "n": a}), lambda a, b: f"{a}일 {b}/{100 - b}"),
+    "b3": ("MACD", "단기", (8, 10, 12, 14, 16), "장기", _SL,
+           lambda a, b: ({"type": "macd_golden", "a": a, "b": b}, {"type": "macd_dead", "a": a, "b": b}), lambda a, b: f"{a}·{b}·9"),
+    "b4": ("볼린저밴드", "기간", _G4, "표준편차", (1.5, 1.75, 2.0, 2.25, 2.5),
+           lambda a, b: ({"type": "bb_below", "n": a, "k": b}, {"type": "bb_mid_up", "n": a}), lambda a, b: f"{a}일 ±{b:g}"),
+    "b5": ("스토캐스틱", "기간", _G3, "매수 기준", (10, 15, 20, 25, 30),
+           lambda a, b: ({"type": "stoch_up", "x": b, "n": a}, {"type": "stoch_down", "x": 100 - b, "n": a}), lambda a, b: f"{a}일 {b}/{100 - b}"),
+    "b6": ("일목균형표", "전환선", (5, 7, 9, 11, 13), "기준선", _SL,
+           lambda a, b: ({"type": "ich_golden", "a": a, "b": b}, {"type": "ich_dead", "a": a, "b": b}), lambda a, b: f"{a}/{b}"),
+    "b7": ("터틀", "돌파", _G4, "이탈", (6, 8, 10, 12, 14),
+           lambda a, b: ({"type": "new_high", "n": a}, {"type": "new_low", "n": b}), lambda a, b: f"{a}일 돌파/{b}일 이탈"),
+    "b8": ("파라볼릭 SAR", "가속", (0.01, 0.015, 0.02, 0.025, 0.03), "최대", (0.1, 0.15, 0.2, 0.25, 0.3),
+           lambda a, b: ({"type": "sar_up", "a": a, "b": b}, {"type": "sar_down", "a": a, "b": b}), lambda a, b: f"{a:g}/{b:g}"),
+    "b9": ("CCI", "기간", _G4, "기준", (60, 80, 100, 120, 140),
+           lambda a, b: ({"type": "cci_up", "x": -b, "n": a}, {"type": "cci_down", "x": b, "n": a}), lambda a, b: f"{a}일 ±{b}"),
+    "b10": ("윌리엄스 %R", "기간", _G3, "과매수 폭", (10, 15, 20, 25, 30),
+            lambda a, b: ({"type": "wr_up", "x": b - 100, "n": a}, {"type": "wr_down", "x": -b, "n": a}), lambda a, b: f"{a}일 −{100 - b}/−{b}"),
+}
+
+
+def num_key(base: str, a, b) -> str:
+    """숫자를 바꾼 기법의 이름표 (예: v:b1:40:160)"""
+    return f"v:{base}:{a:g}:{b:g}"
+
+
+def _num_ab(key: str):
+    try:
+        _, base, a, b = key.split(":")
+        f = lambda x: int(float(x)) if float(x).is_integer() else float(x)
+        return (base, f(a), f(b)) if base in NUM else None
+    except ValueError:
+        return None
+
+
+def num_label(key: str) -> str | None:
+    p = _num_ab(key)
+    return f"{NUM[p[0]][0]} {NUM[p[0]][6](p[1], p[2])}" if p else None
+
+
+def num_short(key: str) -> str:
+    p = _num_ab(key)
+    return NUM[p[0]][6](p[1], p[2])
+
+
+def num_spec(key: str) -> dict | None:
+    """이름표 → 기본 기법과 같은 매매 방식에 숫자만 바꾼 설정"""
+    p = _num_ab(key)
+    if not p:
+        return None
+    s = bt.new_strategy(1)
+    s["kind"] = p[0]
+    s = {**bt.effective(s), "kind": "custom"}
+    b_, s_ = NUM[p[0]][5](p[1], p[2])
+    s["buy"] = {"logic": "and", "conds": [{"id": "vb", **b_}]}
+    s["sell"] = {"logic": "or", "conds": [{"id": "vs", **s_}]}
+    return s
+
+
+def run_numbers(df: pd.DataFrame, bases: list[str], *, start, fractional: bool = False, progress=None) -> dict:
+    """기법마다 5 x 5 = 25가지 숫자를 시뮬레이션 엔진으로 돌려 비교.
+    around = 그 칸과 바로 옆 칸들(최대 9칸) 수익률의 중간값 → 이 값이 가장 큰 칸이 추천 (혼자 튀는 숫자를 피하려고)."""
+    import time as _t
+    t0 = _t.time()
+    lo = int(df.index.searchsorted(pd.Timestamp(start)))
+    C = df["Close"].to_numpy(float)[lo:]
+    if len(C) < 60:
+        raise ValueError("실험 기간 데이터가 너무 적어요.")
+    total = sum(len(NUM[b][2]) * len(NUM[b][4]) for b in bases)
+    tick, done, out = _Clock(progress, 0.08 * total), 0, {}
+    for base in bases:
+        nm, _, A, _, B, _, _ = NUM[base]
+        cells = {}
+        for i, a in enumerate(A):
+            for j, b in enumerate(B):
+                key = num_key(base, a, b)
+                r = bt.run(df, num_spec(key), start=df.index[lo], fractional=fractional)
+                st_, lh = r["stats"], longest_hold(r)
+                cells[(i, j)] = {"key": key, "ret": float(st_["총수익률"]), "win": st_["승률"], "n": int(st_["거래횟수"]),
+                                 "mdd": float(st_["최대낙폭"]), "hmax": lh["days"] if lh else None}
+                done += 1
+                tick(f"{nm} {done}/{total}", (_t.time() - t0) * (total / done - 1))
+        for (i, j), c in cells.items():
+            c["around"] = float(np.median([cells[(x, y)]["ret"] for x in range(i - 1, i + 2) for y in range(j - 1, j + 2) if (x, y) in cells]))
+        pool = [k for k, c in cells.items() if c["n"] >= 5] or list(cells)
+        out[base] = {"cells": cells, "best": max(pool, key=lambda k: (cells[k]["around"], cells[k]["ret"])),
+                     "top": max(pool, key=lambda k: cells[k]["ret"]), "mid": (len(A) // 2, len(B) // 2)}
+    if progress:
+        progress(1.0, f"완료 · {_fmt_sec(_t.time() - t0)} 걸림")
+    return {"bases": out, "raw": df, "start": df.index[lo], "fractional": fractional, "bh": float(C[-1] / C[0] - 1),
+            "per": f"{df.index[lo]:%Y-%m-%d} ~ {df.index[-1]:%Y-%m-%d}", "secs": _t.time() - t0}

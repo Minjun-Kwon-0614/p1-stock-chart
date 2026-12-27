@@ -17,6 +17,7 @@ import re
 from datetime import date, timedelta
 
 import FinanceDataReader as fdr
+import numpy as np
 import pandas as pd
 import requests
 import plotly.graph_objects as go
@@ -44,7 +45,7 @@ build_html = chart_lwc.build_html
 
 # 버전 표시: 버전 1 정리(2026-12-05) 이후 수정은 P1_ver1_r1, P1_ver1_r2 … 로 올림 (REV_N을 1씩)
 VERSION = "ver1"
-REV_N = 33                 # 0 = 버전 1 정리본, 이후 업데이트마다 +1
+REV_N = 34                 # 0 = 버전 1 정리본, 이후 업데이트마다 +1
 REV = f"P1_{VERSION}" + (f"_r{REV_N}" if REV_N else "")      # 예: P1_ver1_r2
 
 st.set_page_config(page_title=REV, page_icon="📈", layout="wide")
@@ -776,10 +777,15 @@ def tech_options() -> dict:
     for s_ in strategies():
         if s_.get("kind", "custom") == "custom":
             opts[f"s:{s_['id']}"] = f"시뮬레이션 · {s_['name']}"
+    for k in L.get("variants", []):                  # 숫자 비교에서 골라 넣은 기법 (r34)
+        if ex.num_label(k):
+            opts[k] = f"숫자 · {ex.num_label(k)}"
     return opts
 
 
 def tech_spec(key: str):
+    if key.startswith("v:"):
+        return ex.num_spec(key)
     if key.startswith("p:"):
         base = bt.new_strategy(1)
         base["kind"] = key[2:]
@@ -788,9 +794,154 @@ def tech_spec(key: str):
     return bt.effective(s_) if s_ else None
 
 
+def exp_chart(raw_, exact, market: str):
+    """매수▲·매도▼ 표시가 있는 차트 (실험 결과·숫자 비교 공통)"""
+    mk_ = []
+    for _, t_ in exact["trades"].iterrows():
+        mk_.append({"time": f"{t_['매수일']:%Y-%m-%d}", "position": "belowBar", "color": UP, "shape": "arrowUp", "text": "매수"})
+        mk_.append({"time": f"{t_['매도일']:%Y-%m-%d}", "position": "aboveBar", "color": DOWN, "shape": "arrowDown", "text": "매도"})
+    if exact["open"]:
+        mk_.append({"time": f"{exact['open']['entry']:%Y-%m-%d}", "position": "belowBar", "color": UP,
+                    "shape": "arrowUp", "text": "매수"})
+    mk_.sort(key=lambda d: d["time"])
+    med_ = float(raw_["Close"].tail(250).median())
+    html_, h_ = build_html(raw_, exact["equity"].index[0], chart_type="캔들", mas={}, ma_colors={},
+                           bb=None, ich=None, panels=["거래량"], lower={}, vol_ma=ind.sma(raw_["Volume"], 20),
+                           log_y=False, up=UP, down=DOWN, main_h=300, pane_h=80, markers=mk_,
+                           prec=2 if market == "US" else (0 if med_ >= 1000 else 2 if med_ >= 1 else 4))
+    components.html(html_, height=h_ + 6)
+
+
 def new_experiment(n: int) -> dict:
     return {"id": __import__("uuid").uuid4().hex[:8], "name": f"실험 {n}", "techs": [], "target": None,
             "per": "전체", "size": 3}
+
+
+def number_view(exp: dict, K):
+    """숫자 비교 (r34): 기본 기법의 숫자를 바꿔 25가지씩 비교하고, 고른 숫자를 조합 찾기의 기법으로 넣는다."""
+    eid = exp["id"]
+    with st.expander("❓ 어떻게 보면 되나요?"):
+        st.markdown(
+            "1. 기법과 종목을 고르고 **실행**하면, 기법마다 숫자를 25가지로 바꿔 돌려요. 가운데가 기본값이에요.\n"
+            "2. 아래 **요약표**에서 기본값과 추천 숫자를 비교해요.\n"
+            "3. **숫자판**에서 색을 봐요. 빨강은 단순보유보다 많이 번 숫자, 파랑은 적게 번 숫자예요.\n"
+            "4. **빨간 칸이 모여 있으면** 숫자가 조금 달라도 통하는 기법이에요. **한 칸만 빨가면** 우연일 가능성이 커요.\n"
+            "5. 칸을 누르면 그 숫자의 결과와 차트가 나와요. 마음에 들면 **기법 목록에 넣기**를 누르고 🧩 조합 찾기로 가세요.\n\n"
+            "**추천(★)**은 수익률 1등이 아니라, **옆 칸들까지 고르게 좋은** 숫자예요. (자신과 옆 칸 최대 9칸의 중간값이 가장 큰 칸)")
+    names = {b: f"기법{b[1:]} · {v[0]}" for b, v in ex.NUM.items()}
+    bases = st.multiselect("숫자를 바꿔 볼 기법", list(names), default=list(names), format_func=lambda b: names[b], key=K("nbases"))
+    st.caption(f"기법 {len(bases)}개 × 25가지 = {len(bases) * 25}번 돌려요. 조합 찾기보다 훨씬 빨리 끝나요.")
+    t = exp.get("target")
+    if st.button("🔢 숫자 비교 실행", type="primary", key=K("ngo"), disabled=not (bases and t)):
+        with st.spinner("데이터 불러오는 중…"):
+            raw_, _, _ = load_target(t)
+        if raw_.empty:
+            st.error(f"{t['n']} 데이터를 불러오지 못했어요.")
+        else:
+            yrs = {"3년": 3, "5년": 5, "10년": 10}.get(exp["per"])
+            bar = st.progress(0.0, text="계산 시작…")
+            try:
+                q = ex.run_numbers(raw_, sorted(bases, key=list(names).index), fractional=(t["m"] == "COIN"),
+                                   start=raw_.index[-1] - pd.DateOffset(years=yrs) if yrs else raw_.index[0],
+                                   progress=lambda f, x: bar.progress(min(max(f, 0.0), 1.0), text=x))
+                q["target"], q["set"] = dict(t), exp["per"]
+                ss.setdefault("num_results", {})[eid] = q
+            except Exception as e:
+                st.error(f"계산 실패: {e}")
+            bar.empty()
+    q = ss.get("num_results", {}).get(eid)
+    if not q:
+        return
+    if q["target"] != t or q["set"] != exp["per"]:
+        st.caption("⚠️ 종목이나 기간을 바꿨어요. 아래는 이전 설정의 결과예요 — 다시 실행해 주세요.")
+    pc = lambda v: "-" if v is None else f"{v * 100:+,.1f}%"
+    B, lab = q["bases"], ex.num_short
+    st.markdown(f"<div style='font-size:12.5px;color:#666;margin-top:6px'>{html.escape(q['target']['n'])} · {q['per']} · 계산 {ex._fmt_sec(q['secs'])}"
+                f" · 같은 기간 단순보유 <b>{pc(q['bh'])}</b></div>", unsafe_allow_html=True)
+
+    def put(keys: list):
+        """고른 숫자 기법을 목록에 넣고, 이 실험의 조합 찾기 기법에서 같은 기법 자리를 바꾼다."""
+        V = L.setdefault("variants", [])
+        full = []
+        for k in keys:
+            if k not in V:
+                V.append(k)
+            b = k.split(":")[1]
+            at = next((i for i, x in enumerate(exp["techs"]) if x == f"p:{b}" or x.startswith(f"v:{b}:")), None)
+            if at is not None:
+                exp["techs"][at] = k
+            elif len(exp["techs"]) < 10:
+                exp["techs"].append(k)
+            else:
+                full.append(ex.num_label(k))
+        exp["techs"] = list(dict.fromkeys(exp["techs"]))
+        used = {x for e_ in experiments() for x in e_.get("techs", [])}
+        L["variants"] = [x for i, x in enumerate(V) if x in used or i >= len(V) - 20]    # 안 쓰는 옛 숫자는 최근 20개만 남김
+        ss.pop(K("techs"), None)
+        save_lists()
+        ss[K("nmsg")] = (f"{len(keys) - len(full)}개를 🧩 조합 찾기의 기법에 넣었어요. 위의 실험 종류에서 조합 찾기를 눌러 확인하세요."
+                         + (f" 자리가 없어서 못 넣은 것: {', '.join(full)} (기법 고르기 목록에는 있어요)" if full else ""))
+        st.rerun()
+
+    if ss.get(K("nmsg")):
+        st.success(ss.pop(K("nmsg")))
+    st.markdown("**요약: 기본값과 추천 숫자**")
+    st.dataframe(pd.DataFrame([{
+        "기법": names[b], "기본값": pc(v["cells"][v["mid"]]["ret"]), "★ 추천 숫자": lab(v["cells"][v["best"]]["key"]),
+        "추천 수익률": pc(v["cells"][v["best"]]["ret"]), "옆 칸 중간값": pc(v["cells"][v["best"]]["around"]),
+        "거래": v["cells"][v["best"]]["n"], "낙폭": pc(v["cells"][v["best"]]["mdd"]),
+        "단순보유 이긴 칸": f"{sum(c['ret'] > q['bh'] for c in v['cells'].values())}/{len(v['cells'])}"} for b, v in B.items()]), hide_index=True)
+    st.caption("'단순보유 이긴 칸'이 많을수록 숫자에 덜 민감한 기법이에요.")
+    if st.button(f"★ 추천 숫자 {len(B)}개 모두 기법 목록에 넣기", key=K("nall")):
+        put([v["cells"][v["best"]]["key"] for v in B.values()])
+
+    st.markdown("**숫자판**")
+    b = st.selectbox("자세히 볼 기법", list(B), format_func=lambda x: names[x], key=K("nbase"))
+    if b not in B:
+        b = next(iter(B))
+    v = B[b]
+    _, an, A, bn, BB, _, _ = ex.NUM[b]
+    SHOW = {"ret": "수익률(%)", "win": "승률(%)", "mdd": "낙폭(%)", "n": "거래"}
+    what = st.segmented_control("칸에 보여줄 값", list(SHOW), default="ret", format_func=lambda k: SHOW[k], key=K("nwhat")) or "ret"
+    txt = lambda c: "-" if c[what] is None else f"{c[what]:,}" if what == "n" else f"{c[what] * 100:,.0f}"
+    row0 = f"{an}＼{bn}"
+    grid = pd.DataFrame([{row0: f"{a:g}", **{f"{x:g}": ("★" if (i, j) == v["best"] else "") + ("기본 " if (i, j) == v["mid"] else "")
+                                            + txt(v["cells"][(i, j)]) for j, x in enumerate(BB)}} for i, a in enumerate(A)])
+
+    def paint(_):                                      # 단순보유보다 많이 벌면 빨강, 적게 벌면 파랑 (차이가 클수록 진하게)
+        css = pd.DataFrame("", index=grid.index, columns=grid.columns)
+        bh_ = max(1 + q["bh"], 1e-6)
+        for (i, j), c in v["cells"].items():
+            d = float(np.log(max(1 + c["ret"], 1e-6) / bh_))
+            css.iat[i, j + 1] = f"background-color: rgba({'224,50,60' if d > 0 else '47,111,214'},{min(abs(d) / 2, 1) * 0.5 + 0.06:.2f})"
+        return css
+    tkey = K(f"ngrid_{b}_{what}_{int(q['secs'] * 1e6) % 10 ** 6}")
+    pick = v["best"]
+    try:
+        for c_ in ((ss.get(tkey) or {}).get("selection") or {}).get("cells") or []:
+            i_, col = (c_[0], c_[1]) if isinstance(c_, (list, tuple)) else (c_.get("row"), c_.get("column"))
+            if col in list(grid.columns)[1:]:
+                pick = (int(i_), list(grid.columns).index(col) - 1)
+    except Exception:
+        pick = v["best"]
+    st.dataframe(grid.style.apply(paint, axis=None), hide_index=True, key=tkey, on_select="rerun", selection_mode="single-cell")
+    st.caption(f"세로 = {an}, 가로 = {bn}. 색은 항상 수익률 기준이에요 (빨강 = 단순보유보다 많이 범). 칸을 누르면 아래가 바뀌어요.")
+    c = v["cells"][pick]
+    lonely = (1 + c["ret"]) > 1.5 * max(1 + c["around"], 1e-6) and c["ret"] > 0
+    tag = " · ".join(x for x in ("★ 추천" if pick == v["best"] else "", "기본값" if pick == v["mid"] else "",
+                                 "수익률 1등" if pick == v["top"] else "") if x)
+    st.markdown(
+        f"<div style='border:1px solid #e3e6e9;border-radius:10px;padding:10px 12px;margin:6px 0;line-height:1.65'>"
+        f"<div style='font-size:12.5px;color:#666'>{tag or '고른 숫자'}</div><div style='font-size:15px'><b>{html.escape(ex.num_label(c['key']))}</b></div>"
+        f"<div style='font-size:14px'>수익률 <b style='color:{UP if c['ret'] > 0 else DOWN}'>{pc(c['ret'])}</b> · 승률 "
+        f"{'-' if c['win'] is None else format(c['win'] * 100, '.0f') + '%'} · 거래 {c['n']}회 · 낙폭 {pc(c['mdd'])}</div>"
+        f"<div style='font-size:12.5px;color:#555'>옆 칸까지의 중간값 {pc(c['around'])} · 단순보유 {pc(q['bh'])}</div>"
+        + ("<div style='font-size:12.5px;color:#b26a00'>⚠️ 옆 숫자보다 혼자 많이 높아요. 우연히 맞은 숫자일 수 있어요.</div>" if lonely else "")
+        + ("<div style='font-size:12.5px;color:#b26a00'>⚠️ 거래가 10번도 안 돼서 판단하기에 부족해요.</div>" if c["n"] < 10 else "")
+        + "</div>", unsafe_allow_html=True)
+    if st.button(f"➕ {ex.num_label(c['key'])} 기법 목록에 넣기", key=K("nadd")):
+        put([c["key"]])
+    exp_chart(q["raw"], bt.run(q["raw"], ex.num_spec(c["key"]), start=q["start"], fractional=q["fractional"]), q["target"]["m"])
 
 
 if ss.view == "exp":
@@ -865,12 +1016,15 @@ if ss.view == "expx":
             st.markdown(f"**🧪 {html.escape(exp['name'])}** <span style='color:gray;font-size:12px'>바꾸면 바로 저장돼요</span>",
                         unsafe_allow_html=True)
     exp["name"] = (st.text_input("실험 이름", value=exp["name"], key=K("name")).strip() or exp["name"])[:30]
+    MODE = {"mix": "🧩 조합 찾기", "num": "🔢 숫자 비교"}
+    mode = st.segmented_control("실험 종류", list(MODE), default="mix", format_func=lambda k: MODE[k], key=K("mode")) or "mix"
     opts = tech_options()
     exp["techs"] = [k for k in exp.get("techs", []) if k in opts]
-    exp["techs"] = st.multiselect("섞어 볼 기법 (최대 10개)", list(opts), default=exp["techs"], format_func=lambda k: opts[k],
-                                  key=K("techs"), max_selections=10, placeholder="기본 기법·내 기법·시뮬레이션 탭 기법")
-    if exp["techs"]:
-        st.caption("  ".join(f"**{ex.LETTERS[i]}** {html.escape(opts[k])}" for i, k in enumerate(exp["techs"])))
+    if mode == "mix":
+        exp["techs"] = st.multiselect("섞어 볼 기법 (최대 10개)", list(opts), default=exp["techs"], format_func=lambda k: opts[k],
+                                      key=K("techs"), max_selections=10, placeholder="기본 기법·내 기법·시뮬레이션 탭 기법")
+        if exp["techs"]:
+            st.caption("  ".join(f"**{ex.LETTERS[i]}** {html.escape(opts[k])}" for i, k in enumerate(exp["techs"])))
     st.markdown("**종목**")
     tgt = target_picker(K)
     if tgt:
@@ -878,6 +1032,12 @@ if ss.view == "expx":
     PERS = ["3년", "5년", "10년", "전체"]
     exp["per"] = st.segmented_control("기간", PERS, default=exp.get("per") if exp.get("per") in PERS else "전체",
                                       key=K("per")) or exp.get("per", "전체")
+    if mode == "num":
+        if json.dumps(exp, sort_keys=True, ensure_ascii=False) != before:
+            save_lists()
+        number_view(exp, K)
+        tab_bar()
+        st.stop()
     exp["size"] = int(st.segmented_control(
         "매수·매도 조건 하나에 섞을 기법 수", [1, 2, 3, 4, 5], default=int(exp.get("size", 3)),
         format_func=lambda v: f"최대 {v}개", key=K("size")) or exp.get("size", 3))
@@ -981,20 +1141,7 @@ if ss.view == "expx":
                 unsafe_allow_html=True)
             raw_ = r.get("raw")
             if raw_ is not None:
-                mk_ = []
-                for _, t_ in exact["trades"].iterrows():
-                    mk_.append({"time": f"{t_['매수일']:%Y-%m-%d}", "position": "belowBar", "color": UP, "shape": "arrowUp", "text": "매수"})
-                    mk_.append({"time": f"{t_['매도일']:%Y-%m-%d}", "position": "aboveBar", "color": DOWN, "shape": "arrowDown", "text": "매도"})
-                if exact["open"]:
-                    mk_.append({"time": f"{exact['open']['entry']:%Y-%m-%d}", "position": "belowBar", "color": UP,
-                                "shape": "arrowUp", "text": "매수"})
-                mk_.sort(key=lambda d: d["time"])
-                med_ = float(raw_["Close"].tail(250).median())
-                html_, h_ = build_html(raw_, exact["equity"].index[0], chart_type="캔들", mas={}, ma_colors={},
-                                       bb=None, ich=None, panels=["거래량"], lower={}, vol_ma=ind.sma(raw_["Volume"], 20),
-                                       log_y=False, up=UP, down=DOWN, main_h=300, pane_h=80, markers=mk_,
-                                       prec=2 if r["target"]["m"] == "US" else (0 if med_ >= 1000 else 2 if med_ >= 1 else 4))
-                components.html(html_, height=h_ + 6)
+                exp_chart(raw_, exact, r["target"]["m"])
             tb = pd.DataFrame([{
                 "순위": i + 1, "매수 (매수 의견)": x["buy"], "매도 (매도 의견)": x["sell"],
                 "수익률(%)": round(x["ret"] * 100, 1), "승률(%)": None if x["win"] is None else round(x["win"] * 100),

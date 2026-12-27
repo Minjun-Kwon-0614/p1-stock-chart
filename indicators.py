@@ -62,13 +62,13 @@ def obv(close: pd.Series, volume: pd.Series) -> pd.Series:
     return (sign * volume).cumsum()
 
 
-def ichimoku(high: pd.Series, low: pd.Series, close: pd.Series) -> pd.DataFrame:
+def ichimoku(high: pd.Series, low: pd.Series, close: pd.Series, a: int = 9, b: int = 26) -> pd.DataFrame:
     """일목균형표 (9, 26, 52). 선행스팬은 26일 앞으로 밀어 그리는 값이다.
 
     차트의 마지막 날짜 이후(미래 26일)는 그리지 않는다.
     """
     mid = lambda n: (high.rolling(n, min_periods=n).max() + low.rolling(n, min_periods=n).min()) / 2
-    tenkan, kijun = mid(9), mid(26)
+    tenkan, kijun = mid(a), mid(b)                 # a 전환선, b 기준선 기간
     return pd.DataFrame({
         "tenkan": tenkan,
         "kijun": kijun,

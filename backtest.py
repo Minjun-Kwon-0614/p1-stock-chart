@@ -414,7 +414,7 @@ def _cond_signal(df: pd.DataFrame, c: dict) -> pd.Series:
             return r >= x
         return (r > x) & (r.shift(1) <= x)
     if t in ("macd_golden", "macd_dead"):
-        m = ind.macd(cl)
+        m = ind.macd(cl, int(g("a", 12)), int(g("b", 26)))         # a·b: 숫자 비교 실험용 (r34)
         return up(m["macd"], m["signal"]) if t == "macd_golden" else up(m["signal"], m["macd"])
     if t == "vol_spike":
         return vo >= ind.sma(vo, int(g("n", 20))).shift(1) * float(g("k"))
@@ -441,7 +441,7 @@ def _cond_signal(df: pd.DataFrame, c: dict) -> pd.Series:
         x = pd.Series(float(g("x")), index=cl.index)
         return up(k, x) if t == "stoch_up" else dn(k, x)
     if t in ("ich_golden", "ich_dead"):
-        ic = ind.ichimoku(hi, lo, cl)
+        ic = ind.ichimoku(hi, lo, cl, int(g("a", 9)), int(g("b", 26)))
         return up(ic["tenkan"], ic["kijun"]) if t == "ich_golden" else dn(ic["tenkan"], ic["kijun"])
     if t in ("cci_up", "cci_down"):
         v = ind.cci(hi, lo, cl, int(g("n", 20)))
@@ -452,7 +452,7 @@ def _cond_signal(df: pd.DataFrame, c: dict) -> pd.Series:
         x = pd.Series(float(g("x")), index=cl.index)
         return up(v, x) if t == "wr_up" else dn(v, x)
     if t in ("sar_up", "sar_down"):
-        tr = ind.psar(hi, lo)["trend"]
+        tr = ind.psar(hi, lo, float(g("a", 0.02)), float(g("a", 0.02)), float(g("b", 0.2)))["trend"]
         return (tr == 1) & (tr.shift(1) == -1) if t == "sar_up" else (tr == -1) & (tr.shift(1) == 1)
     if t in VT_TYPES:
         v = ind.vwap_trend(hi, lo, cl, vo, **vt_params(c))
