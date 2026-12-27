@@ -47,7 +47,7 @@ build_html = chart_lwc.build_html
 
 # 버전 표시: 버전 1 정리(2026-12-05) 이후 수정은 P1_ver1_r1, P1_ver1_r2 … 로 올림 (REV_N을 1씩)
 VERSION = "ver1"
-REV_N = 40                 # 0 = 버전 1 정리본, 이후 업데이트마다 +1
+REV_N = 41                 # 0 = 버전 1 정리본, 이후 업데이트마다 +1
 REV = f"P1_{VERSION}" + (f"_r{REV_N}" if REV_N else "")      # 예: P1_ver1_r2
 
 st.set_page_config(page_title=REV, page_icon="📈", layout="wide")
@@ -1108,6 +1108,45 @@ HOLD = {"KR": [("006400", "삼성SDI"), ("000270", "기아"), ("003490", "대한
         "COIN": [("TRX", "트론"), ("XLM", "스텔라루멘"), ("LINK", "체인링크"), ("BCH", "비트코인캐시"), ("NEO", "네오"), ("QTUM", "퀀텀")]}
 
 
+def picked(key):
+    try:
+        z_ = (ss.get(key) or {}).get("selection") or {}
+        c_ = [(c[0], c[1]) if isinstance(c, (list, tuple)) else (c.get("row"), c.get("column")) for c in z_.get("cells") or []]
+        return c_ + [(r_, None) for r_ in z_.get("rows") or []]
+    except Exception:
+        return []
+
+
+def by_stock(R_):
+    pc = lambda v: "-" if v is None else f"{v * 100:+,.1f}%"
+    good = [(n_, y) for n_, y in R_ if y]
+    both = [y["cap"] + y["avoid"] - 1 for _, y in good if y["cap"] is not None and y["avoid"] is not None]
+    if both:
+        st.markdown(f"점수를 낼 수 있는 {len(both)}개 종목 중 **{sum(v > 0 for v in both)}개**가 0점보다 높음 · 평균 **{np.mean(both) * 100:.0f}점** · "
+                    f"낙폭이 단순보유보다 줄어든 종목 **{sum(y['mdd'] > y['bh_mdd'] for _, y in good)}/{len(good)}개**")
+    st.dataframe(pd.DataFrame([{
+        "종목": n_, "점수": "-" if y["cap"] is None or y["avoid"] is None else f"{(y['cap'] + y['avoid'] - 1) * 100:.0f}",
+        "큰 상승장 잡음": f"{y['up_hit']}/{y['up_n']}", "큰 하락장 피함": f"{y['dn_hit']}/{y['dn_n']}", "헛신호": f"{y['false']}/{y['buys']}",
+        "상승장만 보유": pc(y["ret"]), "단순보유": pc(y["bh"]), "낙폭": pc(y["mdd"]), "단순보유 낙폭": pc(y["bh_mdd"])} for n_, y in good]), hide_index=True)
+
+
+def big_chart(q: dict, x: dict, lines):
+    """신호가 표시된 차트 + 큰 장마다 언제 알아챘는지 표 (r40·r41 공통)"""
+    exp_chart(q["raw"], None, q["target"]["m"], start=x["start"], lines={n: ind.sma(q["raw"]["Close"], n) for n in lines},
+              marks=[{"time": f"{d:%Y-%m-%d}", "position": "belowBar" if w else "aboveBar", "color": UP if w else DOWN,
+                      "shape": "arrowUp" if w else "arrowDown", "text": "상승장" if w else "하락장"} for d, w in x["marks"]])
+    pc = lambda v: "-" if v is None else f"{v * 100:+,.1f}%"
+    p0 = lambda v: "-" if v is None else f"{v * 100:.0f}%"
+    pr = lambda v: "-" if v is None else f"{v:,.2f}" if v < 1000 else f"{v:,.0f}"
+    st.markdown(f"**{html.escape(q['target']['n'])}의 큰 장마다** (최근 것부터)")
+    st.dataframe(pd.DataFrame([{
+        "큰 장": "상승" if g["up"] else "하락", "시작": f"{g['from']:%Y-%m}", "끝": f"{g['to']:%Y-%m}" + (" (지금까지)" if g["last"] else ""),
+        "변화": f"{g['move'] * 100:+,.0f}%", "시작 가격": pr(g["p0"]), "알아챈 가격": "못 알아챔" if g["seen"] is None else pr(g["price"]),
+        "알아챈 때": "-" if g["seen"] is None else "시작부터" if g["early"] else f"{g['seen']:%Y-%m-%d} ({pc(g['late'])})",
+        "탄 비율·피한 비율": p0(g["got"])} for g in reversed(x["legs"])]), hide_index=True)
+    st.caption("탄 비율·피한 비율 = 상승장은 상승 중 몇 %를 얻었나, 하락장은 하락 중 몇 %를 피했나. 낮은 가격은 액면분할을 반영한 값이에요.")
+
+
 def big_view(exp: dict, K):
     """큰 장 찾기 (r40): 지나고 보니 컸던 상승장·하락장을 얼마나 잡았는지로 신호를 비교한다."""
     eid, t = exp["id"], exp.get("target")
@@ -1203,13 +1242,6 @@ def big_view(exp: dict, K):
         return css
     gkey, k_ = K(f"bgrid_{what}_{uid}"), None
 
-    def picked(key):
-        try:
-            z_ = (ss.get(key) or {}).get("selection") or {}
-            c_ = [(c[0], c[1]) if isinstance(c, (list, tuple)) else (c.get("row"), c.get("column")) for c in z_.get("cells") or []]
-            return c_ + [(r_, None) for r_ in z_.get("rows") or []]
-        except Exception:
-            return []
     for r_, col in picked(gkey)[:1]:
         if col in list(grid.columns)[1:]:
             k_ = int(r_) * nd + list(grid.columns).index(col) - 1
@@ -1252,17 +1284,7 @@ def big_view(exp: dict, K):
            f"<div style='font-size:14px'>상승장에만 보유 {pc(x['ret'])} (낙폭 {pc(x['mdd'])}) · 단순보유 {pc(x['bh'])} (낙폭 {pc(x['bh_mdd'])})</div>" if x else "")
         + "<div style='font-size:12.5px;color:#555'>잡음·피함 = 그 장의 절반 이상</div></div>", unsafe_allow_html=True)
     if x:
-        exp_chart(q["raw"], None, q["target"]["m"], start=x["start"], lines={n: ind.sma(q["raw"]["Close"], n) for n in (112, 224)},
-                  marks=[{"time": f"{d:%Y-%m-%d}", "position": "belowBar" if w else "aboveBar", "color": UP if w else DOWN,
-                          "shape": "arrowUp" if w else "arrowDown", "text": "상승장" if w else "하락장"} for d, w in x["marks"]])
-        pr = lambda v: "-" if v is None else f"{v:,.2f}" if v < 1000 else f"{v:,.0f}"
-        st.markdown(f"**{html.escape(q['target']['n'])}의 큰 장마다** (최근 것부터)")
-        st.dataframe(pd.DataFrame([{
-            "큰 장": "상승" if g["up"] else "하락", "시작": f"{g['from']:%Y-%m}", "끝": f"{g['to']:%Y-%m}" + (" (지금까지)" if g["last"] else ""),
-            "변화": f"{g['move'] * 100:+,.0f}%", "시작 가격": pr(g["p0"]), "알아챈 가격": "못 알아챔" if g["seen"] is None else pr(g["price"]),
-            "알아챈 때": "-" if g["seen"] is None else "시작부터" if g["early"] else f"{g['seen']:%Y-%m-%d} ({pc(g['late'])})",
-            "포착·회피": p0(g["got"])} for g in reversed(x["legs"])]), hide_index=True)
-        st.caption("포착·회피 = 상승장은 상승 중 얻은 비율, 하락장은 하락 중 피한 비율. 낮은 가격은 액면분할을 반영한 값이에요.")
+        big_chart(q, x, (112, 224))
     st.markdown("**순위표**")
     st.dataframe(pd.DataFrame([{
         "순위": r_ + 1, "상승장 시작 신호": bm.label(q["R"][q["pu"][j]], True), "하락장 시작 신호": bm.label(q["R"][q["pd"][j]], False),
@@ -1271,16 +1293,6 @@ def big_view(exp: dict, K):
         hide_index=True, key=tkey, on_select="rerun", selection_mode=["single-cell", "single-row"])
     st.caption("줄을 누르면 위 카드·차트가 바뀌어요.")
 
-    def by_stock(R_):
-        good = [(n_, y) for n_, y in R_ if y]
-        both = [y["cap"] + y["avoid"] - 1 for _, y in good if y["cap"] is not None and y["avoid"] is not None]
-        if both:
-            st.markdown(f"점수를 낼 수 있는 {len(both)}개 종목 중 **{sum(v > 0 for v in both)}개**가 0점보다 높음 · 평균 **{np.mean(both) * 100:.0f}점** · "
-                        f"낙폭이 단순보유보다 줄어든 종목 **{sum(y['mdd'] > y['bh_mdd'] for _, y in good)}/{len(good)}개**")
-        st.dataframe(pd.DataFrame([{
-            "종목": n_, "점수": "-" if y["cap"] is None or y["avoid"] is None else f"{(y['cap'] + y['avoid'] - 1) * 100:.0f}",
-            "큰 상승장 잡음": f"{y['up_hit']}/{y['up_n']}", "큰 하락장 피함": f"{y['dn_hit']}/{y['dn_n']}", "헛신호": f"{y['false']}/{y['buys']}",
-            "상승장만 보유": pc(y["ret"]), "단순보유": pc(y["bh"]), "낙폭": pc(y["mdd"]), "단순보유 낙폭": pc(y["bh_mdd"])} for n_, y in good]), hide_index=True)
     if len(q["data"]) > 1:
         with st.expander("찾을 때 쓴 종목별 성적"):
             by_stock([(n_, rep_(n_, d_)) for n_, d_ in q["data"].items()])
@@ -1297,9 +1309,158 @@ def big_view(exp: dict, K):
                    "지금까지 살아남은 큰 회사들이라 단순보유 성적은 실제 평균보다 좋게 보일 수 있어요.")
 
 
+def ma_view(exp: dict, K):
+    """골든크로스 / 정배열·역배열로 상승장·하락장 판단 (r41): 112·224 근처에서 어떤 숫자가 큰 장을 잘 맞히는지 비교한다."""
+    eid, t = exp["id"], exp.get("target")
+    pc = lambda v: "-" if v is None else f"{v * 100:+,.1f}%"
+    p0 = lambda v: "-" if v is None else f"{v * 100:.0f}%"
+    kind = st.segmented_control("무엇으로 판단할까요?", list(bm.MA_KIND), default="golden", format_func=lambda k: bm.MA_KIND[k], key=K("mkind")) or "golden"
+    st.caption("**112일선이 224일선 위**로 올라가면 상승장 시작(골든크로스), **아래**로 내려가면 하락장 시작(데드크로스)" if kind == "golden" else
+               "**종가 > 112일선 > 224일선**이면 상승장(정배열), **종가 < 112일선 < 224일선**이면 하락장(역배열), 그 밖에는 직전 판단 유지")
+    dot = lambda v: "·".join(map(str, v))
+    st.caption(f"112 대신 {dot(bm.MA_A)}일, 224 대신 {dot(bm.MA_B)}일을 넣어 49가지로 비교해요. 두 방식을 한 번에 계산해요.")
+    yrs = {"3년": 3, "5년": 5, "10년": 10}
+    start_ = lambda d, per: d.index[-1] - pd.DateOffset(years=yrs[per]) if per in yrs else d.index[0]
+
+    def fetch(items, bar, share):
+        out = []
+        for i, (c_, n_) in enumerate(items):
+            bar.progress(share * i / len(items), text=f"{n_} 불러오는 중… ({i + 1}/{len(items)})")
+            try:
+                d_, _, _ = load_target({"m": t["m"], "c": c_, "n": n_, "x": "KOSPI" if t["m"] == "KR" else ""} if c_ != t["c"] else t)
+                if len(d_):
+                    out.append((n_, d_))
+            except Exception:
+                pass
+        return out
+    if st.button("📈 실행", type="primary", key=K("mgo"), disabled=not t):
+        bar = st.progress(0.0, text="데이터 불러오는 중…")
+        data = fetch([(t["c"], t["n"])] + [x for x in CHECK.get(t["m"], []) if x[0] != t["c"]], bar, 0.7)
+        if not data or data[0][0] != t["n"]:
+            st.error(f"{t['n']} 데이터를 불러오지 못했어요.")
+        else:
+            try:
+                go_ = lambda D, a, b: bm.run_ma(D, start_of=lambda d: start_(d, exp["per"]),
+                                                progress=lambda f, x: bar.progress(min(max(a + b * f, 0.0), 1.0), text=x))
+                q = {"many": go_(data, 0.7, 0.25), "target": dict(t), "set": exp["per"], "data": dict(data), "raw": data[0][1],
+                     "start": start_(data[0][1], exp["per"]), "memo": {}, "uid": 0}
+                q["uid"] = int(q["many"]["secs"] * 1e6) % 10 ** 6
+                try:
+                    q["one"] = go_(data[:1], 0.95, 0.05)
+                except ValueError:
+                    q["one"] = None                                # 이 종목만으로는 큰 장이 모자람
+                ss["ma_results"] = {eid: q}
+            except Exception as e:
+                st.error(f"계산 실패: {e}")
+        bar.empty()
+    q = ss.get("ma_results", {}).get(eid)
+    if not q:
+        return
+    if q["target"] != t or q["set"] != exp["per"]:
+        st.caption("⚠️ 종목이나 기간을 바꿨어요. 아래는 이전 설정의 결과예요 — 다시 실행해 주세요.")
+    name, memo = q["target"]["n"], q["memo"]
+    SIZE = {bm.DEFS.index((0.5, 0.3)): "+50% / −30%", bm.BASE: "+100% / −40%", bm.DEFS.index((2.0, 0.5)): "+200% / −50%"}
+    kd = st.segmented_control("얼마나 크게 움직여야 큰 장으로 볼까요? (오름 / 내림)", list(SIZE), default=bm.BASE, format_func=lambda k: SIZE[k], key=K("msize"))
+    kd = bm.BASE if kd is None else kd
+
+    def rep_(n_, d_, kn, c):
+        key = (n_, kn, c, kd)
+        if key not in memo:
+            memo[key] = bm.ma_report(d_, kn, bm.MA_A[c[0]], bm.MA_B[c[1]], kd, start_(d_, q["set"]))
+        return memo[key]
+    WH = {"many": f"{len(q['many']['names'])}개 종목 합쳐서 (추천)", "one": f"{name}만"}
+    wh = st.segmented_control("★ 추천 숫자를 어디서 고를까요?", list(WH), default="many", format_func=lambda k: WH[k], key=K("mwh")) or "many"
+    if wh == "one" and not q["one"]:
+        st.info(f"{name}만으로는 이 기간에 큰 상승장과 큰 하락장이 모자라서, 여러 종목을 합친 결과를 보여드려요.")
+        wh = "many"
+    R = q[wh]
+    st.markdown(f"<div style='font-size:12.5px;color:#666;margin-top:6px'>{html.escape(name)} · {q['set']} · {R['per']} · 추천에 쓴 종목: {html.escape('·'.join(R['names']))}</div>",
+                unsafe_allow_html=True)
+    jump_note({"raw": q["raw"], "target": q["target"], "start": q["start"]})
+
+    nm = lambda c: f"{bm.MA_A[c[0]]}/{bm.MA_B[c[1]]}"
+    st.markdown(f"**① {html.escape(name)}에서 큰 장을 얼마나 맞혔나**")
+    rows, bh = [], None
+    for kn, kl in bm.MA_KIND.items():
+        for tag, c in ([("기본", bm.MA_MID)] + ([("★", R["best"][kn])] if R["best"][kn] != bm.MA_MID else [])):
+            y = rep_(name, q["raw"], kn, c)
+            if y:
+                bh = y
+                rows.append({"기준": f"{kl} {nm(c)} {tag if R['best'][kn] != bm.MA_MID else '기본 ★'}", "큰 상승장 맞힘": f"{y['up_n']}번 중 {y['up_hit']}번",
+                             "알아챈 때": f"바닥에서 {pc(y['late'])}" if y["late"] is not None else "-", "큰 하락장 피함": f"{y['dn_n']}번 중 {y['dn_hit']}번",
+                             "헛신호": f"{y['buys']}번 중 {y['false']}번", "따라 샀다면": pc(y["ret"]), "낙폭": pc(y["mdd"])})
+    if bh:
+        rows.append({"기준": "계속 보유", "큰 상승장 맞힘": "-", "알아챈 때": "-", "큰 하락장 피함": "-", "헛신호": "-", "따라 샀다면": pc(bh["bh"]), "낙폭": pc(bh["bh_mdd"])})
+    st.dataframe(pd.DataFrame(rows), hide_index=True)
+    st.caption("맞힘 = 그 상승의 절반 이상을 보유하며 얻음 · 피함 = 그 하락의 절반 이상을 피함 · 헛신호 = 샀는데 손해로 끝남 · "
+               "따라 샀다면 = 상승장에 사고 하락장에 팔아 쉬었을 때(비용 포함)")
+
+    st.markdown(f"**② 숫자를 바꾸면** · {bm.MA_KIND[kind]}")
+    lk = R["luck"]
+    (st.success if lk < 0.05 else st.info if lk < 0.2 else st.warning)(
+        f"**가장 좋은 숫자가 우연일 가능성 약 {lk * 100:.0f}%** · " +
+        ("우연으로 보기 어려워요." if lk < 0.05 else "애매해요. 맨 아래에서 다른 종목으로 확인해 보세요." if lk < 0.2 else
+         "이 정도는 우연으로도 자주 나와요. 숫자 차이를 크게 믿지 마세요."))
+    SHOW = {"score": "점수", "cap": "오를 때 탄 비율", "avoid": "내릴 때 피한 비율", "buys": "산 횟수"}
+    what = st.segmented_control("칸에 보여줄 값", list(SHOW), default="score", format_func=lambda k: SHOW[k], key=K("mwhat")) or "score"
+    bst, row0 = R["best"][kind], "짧은선＼긴선"
+    val = lambda c: str(c["buys"]) if what == "buys" else f"{c[what] * 100:.0f}"
+    grid = pd.DataFrame([{row0: str(a), **{str(b): ("★" if (i, j) == bst else "") + ("기본 " if (i, j) == bm.MA_MID else "") + val(R["cells"][(kind, i, j)])
+                                          for j, b in enumerate(bm.MA_B)}} for i, a in enumerate(bm.MA_A)])
+
+    def paint(_):
+        css = pd.DataFrame("", index=grid.index, columns=grid.columns)
+        for (kn, i, j), c in R["cells"].items():
+            if kn == kind:
+                css.iat[i, j + 1] = f"background-color: rgba({'224,50,60' if c['score'] > 0 else '47,111,214'},{min(abs(c['score']) * 1.2, 1) * 0.55 + 0.05:.2f})"
+        return css
+    gkey, pick = K(f"mgrid_{kind}_{wh}_{what}_{q['uid']}"), bst
+    for r_, col in picked(gkey)[:1]:
+        if col in list(grid.columns)[1:]:
+            pick = (int(r_), list(grid.columns).index(col) - 1)
+    st.dataframe(grid.style.apply(paint, axis=None), hide_index=True, key=gkey, on_select="rerun", selection_mode="single-cell")
+    st.caption({"score": "**점수** = 오를 때 탄 비율 + 내릴 때 피한 비율 − 100. 0점이면 그냥 계속 들고 있는 것과 같은 실력, 100점이면 완벽해요.",
+                "cap": "큰 상승장의 상승 중 몇 %를 얻었나. 높을수록 오를 때 잘 탔어요.",
+                "avoid": "큰 하락장의 하락 중 몇 %를 피했나. 높을수록 내릴 때 잘 피했어요.",
+                "buys": "상승장 시작 신호가 나와서 산 횟수. 많을수록 자주 바뀌는 기준이에요."}[what]
+               + " 색은 항상 점수예요(빨강 = 0점보다 높음). 큰 장의 크기를 25가지로 바꿔 본 평균이에요. "
+                 "★ = 옆 칸까지 고르게 점수가 좋은 숫자. **칸을 누르면** 아래가 바뀌어요.")
+    if bst[0] in (0, len(bm.MA_A) - 1) or bst[1] in (0, len(bm.MA_B) - 1):
+        st.caption("⚠️ ★가 표의 가장자리에 있어요. 표 바깥의 숫자가 더 나을 수도 있다는 뜻이에요.")
+    c, x = R["cells"][(kind, *pick)], rep_(name, q["raw"], kind, pick)
+    tag = " · ".join(v for v in ("★ 추천" if pick == bst else "", "기본값" if pick == bm.MA_MID else "") if v) or "고른 숫자"
+    st.markdown(
+        f"<div style='border:1px solid #e3e6e9;border-radius:10px;padding:10px 12px;margin:6px 0;line-height:1.7'>"
+        f"<div style='font-size:12.5px;color:#666'>{tag}</div><div style='font-size:15px'><b>{bm.MA_KIND[kind]} {nm(pick)}일선</b> · 점수 {c['score'] * 100:.0f}</div>"
+        f"<div style='font-size:14px'>오를 때 탄 비율 {p0(c['cap'])} · 내릴 때 피한 비율 {p0(c['avoid'])} <span style='color:#777'>({'여러 종목' if wh == 'many' else html.escape(name)})</span></div>"
+        + (f"<div style='font-size:14px;margin-top:4px;border-top:1px solid #eee;padding-top:4px'><b>{html.escape(name)}</b> · 큰 장 {SIZE[kd]}</div>"
+           f"<div style='font-size:14px'>큰 <b style='color:{UP}'>상승장</b> {x['up_n']}번 중 <b>{x['up_hit']}번</b> 맞힘 · 보통 바닥에서 {pc(x['late'])} 오른 뒤 알아챔</div>"
+           f"<div style='font-size:14px'>큰 <b style='color:{DOWN}'>하락장</b> {x['dn_n']}번 중 <b>{x['dn_hit']}번</b> 피함</div>"
+           f"<div style='font-size:14px'>헛신호 {x['false']}번 (산 {x['buys']}번 중, 평균 {pc(x['false_avg'])})</div>"
+           f"<div style='font-size:14px'>따라 샀다면 {pc(x['ret'])} (낙폭 {pc(x['mdd'])}) · 계속 보유 {pc(x['bh'])} (낙폭 {pc(x['bh_mdd'])})</div>"
+           + ("<div style='font-size:12.5px;color:#b26a00'>⚠️ 큰 장이 몇 번 없어서 이 종목 결과만으로는 판단하기 어려워요.</div>" if x["up_n"] + x["dn_n"] < 8 else "") if x else "")
+        + "</div>", unsafe_allow_html=True)
+    if x:
+        big_chart(q, x, (bm.MA_A[pick[0]], bm.MA_B[pick[1]]))
+    st.markdown(f"**③ 다른 종목에서도 통할까?** · {bm.MA_KIND[kind]} {nm(pick)}")
+    if len(q["data"]) > 1:
+        with st.expander("추천에 쓴 종목별 성적"):
+            by_stock([(n_, rep_(n_, d_, kind, pick)) for n_, d_ in q["data"].items()])
+    hold = [h for h in HOLD.get(q["target"]["m"], []) if h[0] != q["target"]["c"]]
+    if not q.get("hold") and hold and st.button(f"🧭 안 써 본 종목({'·'.join(n for _, n in hold)})으로 확인하기", key=K("mchk"), disabled=t != q["target"]):
+        bar = st.progress(0.0, text="다른 종목 불러오는 중…")
+        q["hold"] = dict(fetch(hold, bar, 1.0))
+        bar.empty()
+    if q.get("hold"):
+        by_stock([(n_, rep_(n_, d_, kind, pick)) for n_, d_ in q["hold"].items()])
+        st.caption("숫자를 고를 때 쓰지 않은 종목이라 가장 믿을 만한 확인이에요. 위에서 '기본' 칸을 누르면 112/224와 비교할 수 있어요.")
+
+
 def trend_view(exp: dict, K):
     """상승장·하락장 판단 (r37): 이평선 두 개로 장을 나누는 28가지 기준을 비교한다."""
-    by = ss.get(K("tby")) or "base"
+    by = ss.get(K("tby")) or "ma"
+    if by == "ma":
+        return ma_view(exp, K)
     if by == "turn":
         return turn_view(exp, K)
     if by == "big":
@@ -1510,8 +1671,9 @@ if ss.view == "expx":
         if exp["techs"]:
             st.caption("  ".join(f"**{ex.LETTERS[i]}** {html.escape(opts[k])}" for i, k in enumerate(exp["techs"])))
     if mode == "trend":                              # 판단 방식 (r38)
-        BY_ = {k: v[0] for k, v in ex.TREND_BY.items()} | {"turn": "🔎 전환 신호 찾기", "big": "🏔 큰 장 찾기"}
-        st.segmented_control("판단 방식", list(BY_), default="base", format_func=lambda k: BY_[k], key=K("tby"))
+        BY_ = {"ma": "골든크로스 / 정배열·역배열 (기본)"} | {k: v[0] for k, v in ex.TREND_BY.items()} | {"turn": "🔎 전환 신호 찾기", "big": "🏔 큰 장 찾기"}
+        with st.expander("다른 판단 방식 더 보기"):
+            st.selectbox("판단 방식", list(BY_), format_func=lambda k: BY_[k], key=K("tby"))
     st.markdown("**종목**")
     tgt = target_picker(K)
     if tgt:

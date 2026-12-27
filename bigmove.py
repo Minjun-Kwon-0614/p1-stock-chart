@@ -115,12 +115,12 @@ def legs(C: np.ndarray, up: float, down: float) -> list[tuple[int, int, bool]]:
     return out
 
 
-def prepare(df: pd.DataFrame, start, only: int | None = None) -> dict | None:
+def prepare(df: pd.DataFrame, start, only: int | None = None, warm: int = WARM, with_conds: bool = True) -> dict | None:
     """종목 하나: 조건·움직임·25가지 정의의 큰 장. 기간이 너무 짧으면 None"""
-    lo = max(int(df.index.searchsorted(pd.Timestamp(start))), WARM)
+    lo = max(int(df.index.searchsorted(pd.Timestamp(start))), warm)
     if len(df) - lo < 250:
         return None
-    U, D = conds(df)
+    U, D = conds(df) if with_conds else ({}, {})
     O, C = df["Open"].to_numpy(float)[lo:], df["Close"].to_numpy(float)[lo:]
     if not (np.all(O > 0) and np.all(C > 0)):
         O, C = [pd.Series(np.where(x > 0, x, np.nan)).ffill().bfill().to_numpy() for x in (O, C)]
@@ -136,7 +136,7 @@ def prepare(df: pd.DataFrame, start, only: int | None = None) -> dict | None:
             if b > a and (m > 0.05 if w else m < -0.05):
                 g.append((a, b, w, m))
         L.append(g)
-    return {"U": {k: x[lo:-1] for k, x in U.items()}, "D": {k: x[lo:-1] for k, x in D.items()}, "r": r, "legs": L, "days": df.index[lo:], "C": C}
+    return {"U": {k: x[lo:-1] for k, x in U.items()}, "D": {k: x[lo:-1] for k, x in D.items()}, "r": r, "legs": L, "days": df.index[lo:], "C": C, "lo": lo}
 
 
 def _next(M: np.ndarray) -> np.ndarray:
@@ -297,7 +297,10 @@ def report(df: pd.DataFrame, up, down, k: int, start) -> dict | None:
     p = prepare(df, start, k)
     if not p:
         return None
-    s = _state(np.logical_and.reduce([p["U"][x] for x in up]), np.logical_and.reduce([p["D"][x] for x in down]))
+    return _report(p, _state(np.logical_and.reduce([p["U"][x] for x in up]), np.logical_and.reduce([p["D"][x] for x in down])), k)
+
+
+def _report(p: dict, s: np.ndarray, k: int) -> dict:
     r, C, days, cost = p["r"], p["C"], p["days"], _cost()
     x = np.where(s > 0, r, 0.0)
     ph = _phases(s)
@@ -320,3 +323,70 @@ def report(df: pd.DataFrame, up, down, k: int, start) -> dict | None:
             "dn_n": len(D), "dn_hit": sum(q["got"] >= CAUGHT for q in D), "avoid": float(np.mean([q["got"] for q in D])) if D else None,
             "late": float(np.median([q["late"] for q in U if q["late"] is not None])) if any(q["late"] is not None for q in U) else None,
             "ret": float(np.expm1(x.sum())), "mdd": mdd(x), "bh": float(np.expm1(r.sum())), "bh_mdd": mdd(r), "start": days[0]}
+
+
+# ================================================================ 골든크로스 / 정배열·역배열 (r41): 두 이평선 숫자를 112·224 근처에서 바꿔 비교
+MA_A = (67, 82, 97, 112, 127, 142, 157)
+MA_B = (164, 184, 204, 224, 244, 264, 284)
+MA_MID = (3, 3)
+MA_WARM = 290
+MA_KIND = {"golden": "골든크로스", "align": "정배열·역배열"}
+
+
+def ma_state(close: pd.Series, kind: str, a: int, b: int) -> np.ndarray:
+    """그날 종가까지로 내린 판단. 1 상승장, −1 하락장, 0 아직 모름
+    golden: a일선이 b일선 위 = 상승장(골든크로스 이후), 아래 = 하락장(데드크로스 이후)
+    align: 종가 > a일선 > b일선 = 상승장, 종가 < a일선 < b일선 = 하락장, 그 밖에는 직전 판단 유지"""
+    x, y = close.rolling(a).mean().to_numpy(), close.rolling(b).mean().to_numpy()
+    c = close.to_numpy(float)
+    with np.errstate(invalid="ignore"):
+        u, d = (x > y, x < y) if kind == "golden" else ((c > x) & (x > y), (c < x) & (x < y))
+    return _state(u, d)
+
+
+def run_ma(data: list[tuple], *, start_of, progress=None) -> dict:
+    """방식 2가지 x 숫자 49가지. 점수는 큰 장 정의 25가지의 평균"""
+    t0 = time.time()
+    P, names, closes = [], [], []
+    for n, d in data:
+        p = prepare(d, start_of(d), warm=MA_WARM, with_conds=False)
+        if p:
+            P.append(p)
+            names.append(n)
+            closes.append(d["Close"])
+    if not P:
+        raise ValueError(f"처음 {MA_WARM}일은 이평선 계산에 쓰여서, 남는 기간이 1년도 안 돼요. 더 긴 기간을 골라 주세요.")
+    W, n = _weights(P, np.random.default_rng(7))
+    K, use = len(DEFS), (n[0] > 0) & (n[1] > 0)
+    if not use.any():
+        raise ValueError("이 기간에는 큰 상승장과 큰 하락장이 함께 나온 적이 없어요. 더 긴 기간을 골라 주세요.")
+    keys = [(kind, i, j) for kind in MA_KIND for i in range(len(MA_A)) for j in range(len(MA_B))]
+    out, cnt = np.zeros((len(keys), W[0][0].shape[1])), np.zeros((len(keys), 3), int)
+    tick = ex._Clock(progress, 0.3 * len(P))
+    for q, (p, c, (G, E)) in enumerate(zip(P, closes, W)):
+        for m, (kind, i, j) in enumerate(keys):
+            s = ma_state(c, kind, MA_A[i], MA_B[j])[p["lo"]:-1]
+            for a, b in _phases(s):
+                out[m] += G[b] - G[a] + E[a]
+            cnt[m] += _count(s)
+        f = (q + 1) / len(P)
+        tick(f"{names[q]} {q + 1}/{len(P)}", (time.time() - t0) * (1 / f - 1))
+    cap, avoid = out[:, :K][:, use].mean(1), 1 - out[:, K:2 * K][:, use].mean(1)
+    score, top = cap + avoid - 1, out[:, 2 * K:].max(0)
+    cells = {k: {"cap": float(cap[m]), "avoid": float(avoid[m]), "score": float(score[m]), "buys": int(cnt[m, 0]),
+                 "len": float(cnt[m, 2] / max(cnt[m, 0] + cnt[m, 1], 1)),
+                 "span": tuple(float(f(out[m, :K][use] - out[m, K:2 * K][use])) for f in (np.min, np.max))} for m, k in enumerate(keys)}
+    best_ = {}
+    for kind in MA_KIND:
+        for i in range(len(MA_A)):
+            for j in range(len(MA_B)):
+                cells[(kind, i, j)]["around"] = float(np.median([cells[(kind, x, y)]["score"] for x in range(i - 1, i + 2) for y in range(j - 1, j + 2)
+                                                                 if (kind, x, y) in cells]))
+        best_[kind] = max(((i, j) for k_, i, j in cells if k_ == kind), key=lambda t: (cells[(kind, *t)]["around"], cells[(kind, *t)]["score"]))
+    return {"cells": cells, "best": best_, "luck": float((1 + (top >= score.max()).sum()) / (1 + N_SHIFT)), "n": n, "use": use, "names": names,
+            "per": f"{min(p['days'][0] for p in P):%Y-%m-%d} ~ {max(p['days'][-1] for p in P):%Y-%m-%d}", "secs": time.time() - t0}
+
+
+def ma_report(df: pd.DataFrame, kind: str, a: int, b: int, k: int, start) -> dict | None:
+    p = prepare(df, start, k, warm=MA_WARM, with_conds=False)
+    return _report(p, ma_state(df["Close"], kind, a, b)[p["lo"]:-1], k) if p else None
