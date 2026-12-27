@@ -483,6 +483,11 @@ def run_numbers(df: pd.DataFrame, bases: list[str], *, start, fractional: bool =
 # ================================================================ 상승장·하락장 판단 (r37)
 # 상승장 = 종가가 두 이평선 모두 위, 하락장 = 둘 다 아래, 그 사이 = 직전 판단 유지. 두 선이 같으면 이평선 하나로 판단
 TREND = (20, 40, 60, 100, 150, 200, 250)
+# 방식 → (이름, 첫째 선들, 둘째 선들). 둘째가 None이면 첫째 선들끼리 모든 짝(하나만 쓰는 것 포함). 112일 ≈ 반년, 224일 ≈ 1년 (r38)
+TREND_BY = {
+    "base": ("112·224일선 기준", (72, 92, 112, 132, 152), (164, 194, 224, 254, 284)),
+    "free": ("이평선 7개 비교", TREND, None),
+}
 
 
 def trend_label(x: int, y: int) -> str:
@@ -507,19 +512,21 @@ def trend_spec(x: int, y: int) -> dict:
     return s
 
 
-def run_trend(df: pd.DataFrame, *, start, fractional: bool = False, progress=None) -> dict:
-    """이평선 두 개로 장을 판단하는 28가지 기준 비교. 판단은 종가로, 채점은 다음 날 시가 이후의 움직임으로만 한다.
-    luck = 판단 순서를 통째로 밀어 놓은 모든 경우 중 28개의 1등이 실제 1등만큼 잘 가른 비율 (많이 시험해 생기는 우연까지 반영)."""
+def run_trend(df: pd.DataFrame, *, start, by: str = "free", fractional: bool = False, progress=None) -> dict:
+    """이평선 두 개로 장을 판단하는 기준들(base 25가지 / free 28가지) 비교. 판단은 종가로, 채점은 다음 날 시가 이후의 움직임으로만 한다.
+    luck = 판단 순서를 통째로 밀어 놓은 모든 경우 중 그 기준들의 1등이 실제 1등만큼 잘 가른 비율 (많이 시험해 생기는 우연까지 반영)."""
     import time as _t
     t0 = _t.time()
-    keys = [(i, j) for i in range(len(TREND)) for j in range(i, len(TREND))]
-    S = {k: trend_state(df["Close"], TREND[k[0]], TREND[k[1]]) for k in keys}
+    _, X, Y = TREND_BY[by]
+    tri, Y = Y is None, Y or X
+    keys = [(i, j) for i in range(len(X)) for j in range(i if tri else 0, len(Y))]
+    S = {k: trend_state(df["Close"], X[k[0]], Y[k[1]]) for k in keys}
     first = max((s.first_valid_index() or df.index[-1]) for s in S.values())
     lo = max(int(df.index.searchsorted(pd.Timestamp(start))), int(df.index.get_loc(first)))
     days = df.index[lo:]
     O, C = df["Open"].to_numpy(float)[lo:], df["Close"].to_numpy(float)[lo:]
     if len(days) < 250:
-        raise ValueError("이평선(최대 250일)을 계산하고 나면 남는 기간이 1년도 안 돼요. 더 긴 기간을 골라 주세요.")
+        raise ValueError(f"이평선(최대 {max(Y)}일)을 계산하고 나면 남는 기간이 1년도 안 돼요. 더 긴 기간을 골라 주세요.")
     # t일 종가의 판단 → t+1일 시가부터 t+2일 시가까지 (마지막 날은 종가까지)
     r = np.log(np.append(O[2:], C[-1]) / O[1:])
     ppy = len(days) / max((days[-1] - days[0]).days / 365.25, 0.5)            # 1년 거래일 수 (코인은 365)
@@ -529,7 +536,7 @@ def run_trend(df: pd.DataFrame, *, start, fractional: bool = False, progress=Non
     for q, k in enumerate(keys):
         s = S[k].to_numpy()[lo:][:-1]
         u = s > 0
-        x, y = TREND[k[0]], TREND[k[1]]
+        x, y = X[k[0]], Y[k[1]]
         cut = np.flatnonzero(np.diff(s)) + 1
         seg = [(a, b, s[a] > 0, float(r[a:b].sum())) for a, b in zip(np.r_[0, cut], np.r_[cut, len(s)])]
         nu, nd = int(u.sum()), int((~u).sum())
@@ -546,7 +553,7 @@ def run_trend(df: pd.DataFrame, *, start, fractional: bool = False, progress=Non
         cells[k] = c
         tick(f"{trend_label(x, y)} {q + 1}/{len(keys)}", (_t.time() - t0) * (len(keys) / (q + 1) - 1))
     for (i, j), c in cells.items():
-        near = {(min(a, b), max(a, b)) for a in range(i - 1, i + 2) for b in range(j - 1, j + 2)}
+        near = {(min(a, b), max(a, b)) if tri else (a, b) for a in range(i - 1, i + 2) for b in range(j - 1, j + 2)}
         v = [cells[k]["gap"] for k in near if k in cells and cells[k]["gap"] is not None]
         c["around"] = float(np.median(v)) if v else None
     pool = [k for k, c in cells.items() if c["gap"] is not None and c["turns"] >= 6] or [k for k, c in cells.items() if c["gap"] is not None]
@@ -555,7 +562,7 @@ def run_trend(df: pd.DataFrame, *, start, fractional: bool = False, progress=Non
     top = np.max(Z, axis=0)
     if progress:
         progress(1.0, f"완료 · {_fmt_sec(_t.time() - t0)} 걸림")
-    return {"cells": cells, "best": max(pool, key=lambda k: (cells[k]["around"], cells[k]["gap"])),
+    return {"by": by, "X": X, "Y": Y, "tri": tri, "cells": cells, "best": max(pool, key=lambda k: (cells[k]["around"], cells[k]["gap"])),
             "top": max(pool, key=lambda k: cells[k]["gap"]), "luck": float((top >= top[0] - 1e-12).mean()),
             "raw": df, "start": days[0], "days": days, "fractional": fractional, "bh": float(C[-1] / C[0] - 1),
             "bh_mdd": float((C / np.maximum.accumulate(C) - 1).min()), "bh_ann": ann(r.mean()),

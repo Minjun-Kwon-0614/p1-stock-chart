@@ -45,7 +45,7 @@ build_html = chart_lwc.build_html
 
 # 버전 표시: 버전 1 정리(2026-12-05) 이후 수정은 P1_ver1_r1, P1_ver1_r2 … 로 올림 (REV_N을 1씩)
 VERSION = "ver1"
-REV_N = 37                 # 0 = 버전 1 정리본, 이후 업데이트마다 +1
+REV_N = 38                 # 0 = 버전 1 정리본, 이후 업데이트마다 +1
 REV = f"P1_{VERSION}" + (f"_r{REV_N}" if REV_N else "")      # 예: P1_ver1_r2
 
 st.set_page_config(page_title=REV, page_icon="📈", layout="wide")
@@ -973,8 +973,16 @@ def number_view(exp: dict, K):
 
 def trend_view(exp: dict, K):
     """상승장·하락장 판단 (r37): 이평선 두 개로 장을 나누는 28가지 기준을 비교한다."""
-    eid = exp["id"]
-    st.caption("이평선으로 상승장·하락장을 얼마나 잘 가려내는지 시험해요. 기법은 안 쓰고 종목과 기간만 써요.")
+    by = ss.get(K("tby")) or "base"
+    eid = f"{exp['id']}_{by}"
+    _, X_, Y_ = ex.TREND_BY[by]
+    dot = lambda v: "·".join(map(str, v))
+    if by == "base":
+        st.caption(f"**시험할 기준 25가지** · 첫째 선 {dot(X_)}일 × 둘째 선 {dot(Y_)}일 (가운데 112·224일이 기본값, 약 반년과 1년)")
+    else:
+        st.caption(f"**시험할 기준 28가지** · {dot(X_)}일선 중 하나 또는 두 개")
+    st.caption(f"종가가 두 선 모두 위 = 상승장, 모두 아래 = 하락장, 그 사이 = 직전 판단 유지. "
+               f"가장 긴 {max(Y_ or X_)}일선이 계산되는 날부터 시험해서, 기간이 '전체'면 앞쪽 {max(Y_ or X_)}거래일쯤은 빠져요.")
     with st.expander("❓ 어떻게 보면 되나요?"):
         st.markdown(
             "**판단 규칙** (두 이평선을 x일선, y일선이라고 하면)\n\n"
@@ -995,7 +1003,7 @@ def trend_view(exp: dict, K):
             yrs = {"3년": 3, "5년": 5, "10년": 10}.get(exp["per"])
             bar = st.progress(0.0, text="계산 시작…")
             try:
-                q = ex.run_trend(raw_, fractional=(t["m"] == "COIN"),
+                q = ex.run_trend(raw_, by=by, fractional=(t["m"] == "COIN"),
                                  start=raw_.index[-1] - pd.DateOffset(years=yrs) if yrs else raw_.index[0],
                                  progress=lambda f, x: bar.progress(min(max(f, 0.0), 1.0), text=x))
                 q["target"], q["set"] = dict(t), exp["per"]
@@ -1009,8 +1017,8 @@ def trend_view(exp: dict, K):
     if q["target"] != t or q["set"] != exp["per"]:
         st.caption("⚠️ 종목이나 기간을 바꿨어요. 아래는 이전 설정의 결과예요 — 다시 실행해 주세요.")
     pc = lambda v: "-" if v is None else f"{v * 100:+,.1f}%"
-    C, T = q["cells"], ex.TREND
-    lab = lambda k: ex.trend_label(T[k[0]], T[k[1]])
+    C, X, Y, tri = q["cells"], q["X"], q["Y"], q["tri"]
+    lab = lambda k: ex.trend_label(X[k[0]], Y[k[1]])
     st.markdown(f"<div style='font-size:12.5px;color:#666;margin-top:6px'>{html.escape(q['target']['n'])} · {q['per']} · 기준 {len(C)}가지 · "
                 f"단순보유 <b>{pc(q['bh'])}</b> (낙폭 {pc(q['bh_mdd'])})</div>", unsafe_allow_html=True)
     jump_note(q)
@@ -1021,8 +1029,8 @@ def trend_view(exp: dict, K):
     (st.success if lk < 0.05 else st.info if lk < 0.2 else st.warning)(f"**우연일 가능성 약 {lk * 100:.0f}%** · {verdict}")
 
     st.markdown("**요약**")
-    base = (T.index(200), T.index(200))
-    rows = [("★ 추천 · " + lab(q["best"]), C[q["best"]])] + ([("많이 쓰는 기준 · 200일선", C[base])] if base != q["best"] else [])
+    base = (X.index(200), Y.index(200)) if tri else (X.index(112), Y.index(224))
+    rows = [("★ 추천 · " + lab(q["best"]), C[q["best"]])] + ([(("많이 쓰는 기준 · " if tri else "기본값 · ") + lab(base), C[base])] if base != q["best"] else [])
     st.dataframe(pd.DataFrame(
         [{"기준": n, "상승장 연 수익": pc(c["up"]), "하락장 연 수익": pc(c["down"]), "상승장에만 보유": pc(c["ret"]), "낙폭": pc(c["mdd"]),
           "장 바뀜": f"{c['turns']}번"} for n, c in rows]
@@ -1033,8 +1041,10 @@ def trend_view(exp: dict, K):
     SHOW = {"gap": "구분력(%p)", "up": "상승장 연(%)", "down": "하락장 연(%)", "ret": "상승장만 보유(%)", "mdd": "낙폭(%)", "turns": "장 바뀜"}
     what = st.segmented_control("칸에 보여줄 값", list(SHOW), default="gap", format_func=lambda k: SHOW[k], key=K("twhat")) or "gap"
     txt = lambda c: "-" if c[what] is None else str(c[what]) if what == "turns" else f"{c[what] * 100:,.0f}"
-    grid = pd.DataFrame([{"일선": str(a), **{str(b): (("★" if (i, j) == q["best"] else "") + txt(C[(i, j)])) if j >= i else ""
-                                           for j, b in enumerate(T)}} for i, a in enumerate(T)])
+    row0 = "일선" if tri else "첫째＼둘째"
+    grid = pd.DataFrame([{row0: str(a), **{str(b): (("★" if (i, j) == q["best"] else "") + ("기본 " if not tri and (i, j) == base else "")
+                                                    + txt(C[(i, j)])) if (i, j) in C else ""
+                                          for j, b in enumerate(Y)}} for i, a in enumerate(X)])
 
     def paint(_):
         css = pd.DataFrame("", index=grid.index, columns=grid.columns)
@@ -1050,14 +1060,15 @@ def trend_view(exp: dict, K):
             i_, col = (c_[0], c_[1]) if isinstance(c_, (list, tuple)) else (c_.get("row"), c_.get("column"))
             if col in list(grid.columns)[1:]:
                 j_ = list(grid.columns).index(col) - 1
-                pick = (min(int(i_), j_), max(int(i_), j_))
+                pick = (min(int(i_), j_), max(int(i_), j_)) if tri else (int(i_), j_)
     except Exception:
         pick = q["best"]
     st.dataframe(grid.style.apply(paint, axis=None), hide_index=True, key=tkey, on_select="rerun", selection_mode="single-cell")
-    st.caption("가로·세로 = 두 이평선. 대각선 칸(예: 200과 200)은 이평선 하나로만 판단해요. 순서를 바꿔도 같아서 반쪽만 채웠어요. "
+    st.caption(("가로·세로 = 두 이평선. 대각선 칸(예: 200과 200)은 이평선 하나로만 판단해요. 순서를 바꿔도 같아서 반쪽만 채웠어요. "
+                if tri else "세로 = 첫째 선(112일 근처), 가로 = 둘째 선(224일 근처). ") +
                "색은 항상 구분력 기준이에요 (빨강 = 상승장일 때가 더 좋았음). 칸을 누르면 아래가 바뀌어요.")
     c = C[pick]
-    tag = " · ".join(x for x in ("★ 추천" if pick == q["best"] else "", "구분력 1등" if pick == q["top"] else "") if x)
+    tag = " · ".join(x for x in ("★ 추천" if pick == q["best"] else "", "기본값" if not tri and pick == base else "", "구분력 1등" if pick == q["top"] else "") if x)
     rate = lambda v: "-" if v is None else f"{v * 100:.0f}%"
     ups, downs = sum(1 for g in c["seg"] if g[2]), sum(1 for g in c["seg"] if not g[2])
     warn = []
@@ -1168,6 +1179,8 @@ if ss.view == "expx":
                                       key=K("techs"), max_selections=10, placeholder="기본 기법·내 기법·시뮬레이션 탭 기법")
         if exp["techs"]:
             st.caption("  ".join(f"**{ex.LETTERS[i]}** {html.escape(opts[k])}" for i, k in enumerate(exp["techs"])))
+    if mode == "trend":                              # 판단 방식 (r38)
+        st.segmented_control("판단 방식", list(ex.TREND_BY), default="base", format_func=lambda k: ex.TREND_BY[k][0], key=K("tby"))
     st.markdown("**종목**")
     tgt = target_picker(K)
     if tgt:
