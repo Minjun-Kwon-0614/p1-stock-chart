@@ -45,7 +45,7 @@ build_html = chart_lwc.build_html
 
 # 버전 표시: 버전 1 정리(2026-12-05) 이후 수정은 P1_ver1_r1, P1_ver1_r2 … 로 올림 (REV_N을 1씩)
 VERSION = "ver1"
-REV_N = 38                 # 0 = 버전 1 정리본, 이후 업데이트마다 +1
+REV_N = 39                 # 0 = 버전 1 정리본, 이후 업데이트마다 +1
 REV = f"P1_{VERSION}" + (f"_r{REV_N}" if REV_N else "")      # 예: P1_ver1_r2
 
 st.set_page_config(page_title=REV, page_icon="📈", layout="wide")
@@ -971,9 +971,140 @@ def number_view(exp: dict, K):
     exp_chart(q["raw"], bt.run(q["raw"], ex.num_spec(c["key"]), start=q["start"], fractional=q["fractional"]), q["target"]["m"])
 
 
+# 전환 신호를 다른 종목에서도 확인할 때 쓰는 대표 종목 (오래 상장돼 있고 업종이 다른 것)
+CHECK = {"KR": [("005930", "삼성전자"), ("000660", "SK하이닉스"), ("005380", "현대차"), ("005490", "POSCO홀딩스"), ("066570", "LG전자"),
+                ("015760", "한국전력"), ("017670", "SK텔레콤"), ("000100", "유한양행"), ("051910", "LG화학")],
+         "US": [("AAPL", "애플"), ("MSFT", "마이크로소프트"), ("KO", "코카콜라"), ("JPM", "JP모건"), ("XOM", "엑슨모빌"),
+                ("JNJ", "존슨앤드존슨"), ("WMT", "월마트"), ("GE", "GE"), ("INTC", "인텔")],
+         "COIN": [("BTC", "비트코인"), ("ETH", "이더리움"), ("XRP", "리플"), ("ADA", "에이다"), ("DOGE", "도지코인"), ("ETC", "이더리움클래식")]}
+
+
+def turn_view(exp: dict, K):
+    """전환 신호 찾기 (r39): '이런 일이 있고 나면 장이 바뀌었다'를 상승·하락 따로 찾는다."""
+    eid = exp["id"]
+    n_r = len(ex.turn_rules())
+    st.caption(f"이 종목의 과거에서 **상승장 시작 신호**와 **하락장 시작 신호**를 찾아요. 신호 {n_r}가지씩 모두 짝지어 {n_r ** 2:,}개 기준을 비교해요.")
+    with st.expander("❓ 어떤 조건을 시험하고, 어떻게 채점하나요?"):
+        st.markdown("**조건** (이 중 최대 3개를 모두 만족하면 신호)\n\n" + "\n".join(f"- {u} / {d}" for _, u, d in ex.TURN.values())
+                    + "\n\n**채점**\n\n- 상승장: 시작 신호 다음 날 시가에 사서 하락장 신호 다음 날 시가에 팔았을 때 **벌었나**\n"
+                      "- 하락장: 반대로 하락장 신호에 사서 상승장 신호에 팔았을 때 **잃었나** (잃어야 맞힌 것)\n"
+                      "- 상승장·하락장이 3번 이상씩 나오고, 아래에서 고른 기간 이상 이어진 기준만 봐요\n\n"
+                      "**맞힌 비율은 절반이 안 돼도 괜찮아요.** 추세를 따라가는 방법은 작게 여러 번 틀리고 크게 몇 번 맞히는 게 보통이라, "
+                      "**한 번당 평균**과 함께 보세요.")
+    LEN = {20: "1개월", 60: "3개월", 120: "6개월", 250: "1년"}
+    ml = st.segmented_control("장이 평균 이만큼은 이어져야 해요", list(LEN), default=60, format_func=lambda k: LEN[k], key=K("ulen")) or 60
+    t = exp.get("target")
+    if st.button("🔎 전환 신호 찾기 실행", type="primary", key=K("ugo"), disabled=not t):
+        with st.spinner("데이터 불러오는 중…"):
+            raw_, _, _ = load_target(t)
+        if raw_.empty:
+            st.error(f"{t['n']} 데이터를 불러오지 못했어요.")
+        else:
+            yrs = {"3년": 3, "5년": 5, "10년": 10}.get(exp["per"])
+            bar = st.progress(0.0, text="계산 시작…")
+            try:
+                q = ex.run_turns(raw_, min_len=ml, start=raw_.index[-1] - pd.DateOffset(years=yrs) if yrs else raw_.index[0],
+                                 progress=lambda f, x: bar.progress(min(max(f, 0.0), 1.0), text=x))
+                q["target"], q["set"] = dict(t), exp["per"]
+                ss.setdefault("turn_results", {})[eid] = q
+                ss.pop(K("uchk"), None)
+            except Exception as e:
+                st.error(f"계산 실패: {e}")
+            bar.empty()
+    q = ss.get("turn_results", {}).get(eid)
+    if not q:
+        return
+    if q["target"] != t or q["set"] != exp["per"] or q["min_len"] != ml:
+        st.caption("⚠️ 설정을 바꿨어요. 아래는 이전 설정의 결과예요 — 다시 실행해 주세요.")
+    pc = lambda v: "-" if v is None else f"{v * 100:+,.1f}%"
+    rate = lambda v: "-" if v is None else f"{v * 100:.0f}%"
+    st.markdown(f"<div style='font-size:12.5px;color:#666;margin-top:6px'>{html.escape(q['target']['n'])} · {q['per']} · {q['n_all']:,}개 중 조건에 맞고 "
+                f"서로 다른 기준 {q['n_ok']:,}개 · 단순보유 <b>{pc(q['bh'])}</b> (낙폭 {pc(q['bh_mdd'])})</div>", unsafe_allow_html=True)
+    jump_note(q)
+    goal = st.segmented_control("무엇을 잘 맞힌 순서로 볼까요?", list(ex.TURN_GOAL), default="z", format_func=lambda k: ex.TURN_GOAL[k], key=K("ugoal")) or "z"
+    lk, rows = q["luck"][goal], q["top"][goal]
+    (st.success if lk < 0.05 else st.info if lk < 0.2 else st.warning)(
+        f"**1위가 우연일 가능성 약 {lk * 100:.0f}%** · " +
+        ("우연으로 보기 어려워요. 아래에서 다른 종목도 확인해 보세요." if lk < 0.05 else "애매해요. 아래에서 다른 종목도 꼭 확인해 보세요." if lk < 0.2 else
+         "이렇게 많은 기준을 시험하면 이 정도 1위는 우연으로도 자주 나와요. 그대로 믿지 마세요."))
+    tkey = K(f"utbl_{goal}_{int(q['secs'] * 1e6) % 10 ** 6}")
+    sel = 0
+    try:
+        z_ = (ss.get(tkey) or {}).get("selection") or {}
+        got = list(z_.get("rows") or []) + [c_[0] if isinstance(c_, (list, tuple)) else c_.get("row") for c_ in z_.get("cells") or []]
+        sel = int(got[0]) if got and 0 <= int(got[0]) < len(rows) else 0
+    except Exception:
+        sel = 0
+    x = rows[sel]
+    warn = []
+    if x["up_avg"] is not None and x["up_avg"] <= 0:
+        warn.append("상승장 한 번당 평균이 손해예요. 상승장 시작 신호로는 맞지 않아요.")
+    if x["down_avg"] is not None and x["down_avg"] >= 0:
+        warn.append("하락장 동안에도 평균적으로는 올랐어요. 이때 쉬면 수익을 놓칠 수 있어요.")
+    if min(x["up_n"], x["down_n"]) < 10:
+        warn.append(f"장이 바뀐 적이 적어서(상승장 {x['up_n']}번, 하락장 {x['down_n']}번) 우연에 약해요.")
+    st.markdown(
+        f"<div style='border:1px solid #e3e6e9;border-radius:10px;padding:10px 12px;margin:6px 0;line-height:1.7'>"
+        f"<div style='font-size:12.5px;color:#666'>{ex.TURN_GOAL[goal]} {sel + 1}위</div>"
+        f"<div style='font-size:14px'><b style='color:{UP}'>상승장 시작</b> {html.escape(ex.turn_label(x['up_rule'], True))}</div>"
+        f"<div style='font-size:14px'><b style='color:{DOWN}'>하락장 시작</b> {html.escape(ex.turn_label(x['down_rule'], False))}</div>"
+        f"<div style='font-size:14px;margin-top:4px'>상승장 {x['up_n']}번 · 한 번당 평균 <b>{pc(x['up_avg'])}</b> · 오른 비율 {rate(x['up_hit'])}</div>"
+        f"<div style='font-size:14px'>하락장 {x['down_n']}번 · 한 번당 평균 <b>{pc(x['down_avg'])}</b> · 내린 비율 {rate(x['down_hit'])}</div>"
+        f"<div style='font-size:14px'>상승장에만 보유 {pc(x['ret'])} (낙폭 {pc(x['mdd'])}) · 단순보유 {pc(x['bh'])} (낙폭 {pc(x['bh_mdd'])})</div>"
+        f"<div style='font-size:12.5px;color:#555'>장 하나가 평균 {x['len']:,.0f}거래일 이어짐 · 기간의 {x['share'] * 100:.0f}%가 상승장</div>"
+        + "".join(f"<div style='font-size:12.5px;color:#b26a00'>⚠️ {w}</div>" for w in warn) + "</div>", unsafe_allow_html=True)
+    dd = x["days"]
+    marks = [{"time": f"{dd[a]:%Y-%m-%d}", "position": "belowBar" if w else "aboveBar", "color": UP if w else DOWN,
+              "shape": "arrowUp" if w else "arrowDown", "text": "상승장" if w else "하락장"} for a, _, w, _ in x["seg"]]
+    exp_chart(q["raw"], None, q["target"]["m"], marks=marks, start=q["start"], lines={n: ind.sma(q["raw"]["Close"], n) for n in (112, 224)})
+    st.dataframe(pd.DataFrame([{
+        "순위": i + 1, "상승장 시작 신호": ex.turn_label(y["up_rule"], True), "하락장 시작 신호": ex.turn_label(y["down_rule"], False),
+        "상승장 1번당": pc(y["up_avg"]), "오른 비율": rate(y["up_hit"]), "하락장 1번당": pc(y["down_avg"]), "내린 비율": rate(y["down_hit"]),
+        "횟수": f"{y['up_n']}·{y['down_n']}", "평균 길이(일)": round(y["len"]), "상승장만 보유": pc(y["ret"]), "낙폭": pc(y["mdd"])}
+        for i, y in enumerate(rows)]), hide_index=True, height=min(38 + 35 * len(rows), 420), key=tkey, on_select="rerun",
+        selection_mode=["single-cell", "single-row"])
+    st.caption("줄을 누르면 위 카드·차트가 그 기준으로 바뀌어요. 횟수 = 상승장·하락장이 나온 번수")
+    with st.expander(f"장이 바뀐 기록 {len(x['seg'])}개 (최근 것부터)"):
+        st.dataframe(pd.DataFrame([{"신호가 나온 날": f"{dd[a]:%Y-%m-%d}", "판단": "상승장" if w else "하락장", "거래일": b - a,
+                                    "그동안 변화": pc(float(np.exp(v) - 1)), "맞음": "○" if (v > 0) == w else "×"}
+                                   for a, b, w, v in reversed(x["seg"])]), hide_index=True, height=300)
+
+    st.markdown("**다른 종목에서도 통할까?**")
+    sig_ = (x["up_rule"], x["down_rule"], q["set"], q["target"]["c"])
+    if st.button(f"🧭 이 기준({sel + 1}위)을 다른 종목에도 돌려보기", key=K("ucheck")):
+        m, out = q["target"]["m"], []
+        L_ = [(c_, n_) for c_, n_ in CHECK.get(m, []) if c_ != q["target"]["c"]][:8]
+        bar = st.progress(0.0, text="다른 종목 불러오는 중…")
+        yrs = {"3년": 3, "5년": 5, "10년": 10}.get(q["set"])
+        for i, (c_, n_) in enumerate(L_):
+            bar.progress(i / len(L_), text=f"{n_} 계산 중… ({i + 1}/{len(L_)})")
+            try:
+                d_, _, _ = load_target({"m": m, "c": c_, "n": n_, "x": "KOSPI" if m == "KR" else ""})
+                out.append((n_, ex.turn_detail(d_, *sig_[:2], start=d_.index[-1] - pd.DateOffset(years=yrs) if yrs else d_.index[0])))
+            except Exception:
+                out.append((n_, None))
+        bar.empty()
+        ss[K("uchk")] = (sig_, out)
+    chk = ss.get(K("uchk"))
+    if chk and chk[0] == sig_:
+        good = [(n_, y) for n_, y in chk[1] if y and y["up"] is not None and y["down"] is not None]
+        if good:
+            a_ = sum(y["up"] > y["down"] for _, y in good)
+            b_ = sum(y["down_avg"] < 0 for _, y in good)
+            c2 = sum(y["mdd"] > y["bh_mdd"] for _, y in good)
+            st.markdown(f"{len(good)}개 종목 중 · 상승장이 하락장보다 좋았던 종목 **{a_}개** · 하락장에서 실제로 잃은 종목 **{b_}개** · 낙폭이 줄어든 종목 **{c2}개**")
+        st.dataframe(pd.DataFrame([{"종목": n_, "상승장 1번당": pc(y["up_avg"]), "하락장 1번당": pc(y["down_avg"]), "횟수": f"{y['up_n']}·{y['down_n']}",
+                                    "상승장만 보유": pc(y["ret"]), "단순보유": pc(y["bh"]), "낙폭": pc(y["mdd"]), "단순보유 낙폭": pc(y["bh_mdd"])}
+                                   if y else {"종목": n_, "상승장 1번당": "데이터 부족"} for n_, y in chk[1]]), hide_index=True)
+        st.caption("이 종목들은 기준을 찾을 때 쓰지 않아서, 여기서도 통하면 훨씬 믿을 만해요. 다만 지금까지 살아남은 큰 회사들이라 "
+                   "단순보유 성적이 실제 평균보다 좋게 보일 수 있어요.")
+
+
 def trend_view(exp: dict, K):
     """상승장·하락장 판단 (r37): 이평선 두 개로 장을 나누는 28가지 기준을 비교한다."""
     by = ss.get(K("tby")) or "base"
+    if by == "turn":
+        return turn_view(exp, K)
     eid = f"{exp['id']}_{by}"
     _, X_, Y_ = ex.TREND_BY[by]
     dot = lambda v: "·".join(map(str, v))
@@ -1180,7 +1311,8 @@ if ss.view == "expx":
         if exp["techs"]:
             st.caption("  ".join(f"**{ex.LETTERS[i]}** {html.escape(opts[k])}" for i, k in enumerate(exp["techs"])))
     if mode == "trend":                              # 판단 방식 (r38)
-        st.segmented_control("판단 방식", list(ex.TREND_BY), default="base", format_func=lambda k: ex.TREND_BY[k][0], key=K("tby"))
+        BY_ = {k: v[0] for k, v in ex.TREND_BY.items()} | {"turn": "🔎 전환 신호 찾기"}
+        st.segmented_control("판단 방식", list(BY_), default="base", format_func=lambda k: BY_[k], key=K("tby"))
     st.markdown("**종목**")
     tgt = target_picker(K)
     if tgt:

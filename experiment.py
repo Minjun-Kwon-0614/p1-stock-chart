@@ -571,3 +571,143 @@ def run_trend(df: pd.DataFrame, *, start, by: str = "free", fractional: bool = F
 
 def _rate(v: list) -> float | None:
     return sum(v) / len(v) if v else None
+
+
+# ================================================================ 전환 신호 찾기 (r39)
+# 묶음마다 하나씩, 최대 3개를 '모두' 만족하면 전환. 하락 전환은 같은 조건을 뒤집은 것. (상승 이름, 하락 이름)
+TURN = {
+    "p20": ("price", "1년 저점보다 20% 이상 오름", "1년 고점보다 20% 이상 내림"),
+    "p30": ("price", "1년 저점보다 30% 이상 오름", "1년 고점보다 30% 이상 내림"),
+    "p40": ("price", "1년 저점보다 40% 이상 오름", "1년 고점보다 40% 이상 내림"),
+    "hi": ("new", "최근 20일 안에 1년 신고가", "최근 20일 안에 1년 신저가"),
+    "c224": ("close", "종가가 224일선 위", "종가가 224일선 아래"),
+    "c2": ("close", "종가가 112·224일선 모두 위", "종가가 112·224일선 모두 아래"),
+    "ma": ("order", "112일선이 224일선 위", "112일선이 224일선 아래"),
+    "slope": ("slope", "224일선이 오르는 중", "224일선이 내리는 중"),
+    "v2": ("vol", "최근 20일 안에 거래량 2배로 오른 날", "최근 20일 안에 거래량 2배로 내린 날"),
+    "v3": ("vol", "최근 20일 안에 거래량 3배로 오른 날", "최근 20일 안에 거래량 3배로 내린 날"),
+}
+TURN_GOAL = {"z": "둘 다 잘 가른 순", "up": "상승장 잘 맞힌 순", "down": "하락장 잘 맞힌 순"}
+
+
+def turn_rules(max_size: int = 3) -> list[tuple[str, ...]]:
+    from itertools import combinations
+    return [c for n in range(1, max_size + 1) for c in combinations(TURN, n) if len({TURN[k][0] for k in c}) == n]
+
+
+def turn_label(rule, up: bool) -> str:
+    return " + ".join(TURN[k][1 if up else 2] for k in rule)
+
+
+def _turn_conds(df: pd.DataFrame) -> tuple[dict, dict, int]:
+    """날마다 조건이 맞는지 (그날 종가까지의 값만 사용) → 상승 조건, 하락 조건, 모든 값이 준비되는 첫 위치"""
+    c, h, l, v = df["Close"], df["High"], df["Low"], df["Volume"]
+    lo_, hi_ = c.rolling(250).min(), c.rolling(250).max()
+    a, b = c.rolling(112).mean(), c.rolling(224).mean()
+    ph, pl = h.rolling(250).max().shift(1), l.rolling(250).min().shift(1)
+    vr, ch = v / v.rolling(60).mean().shift(1), c.diff()
+    recent = lambda s: s.rolling(20, min_periods=1).max() > 0
+    U = {"p20": c >= lo_ * 1.2, "p30": c >= lo_ * 1.3, "p40": c >= lo_ * 1.4, "hi": recent((c > ph).astype(float)),
+         "c224": c > b, "c2": (c > a) & (c > b), "ma": a > b, "slope": b > b.shift(20),
+         "v2": recent(((vr >= 2) & (ch > 0)).astype(float)), "v3": recent(((vr >= 3) & (ch > 0)).astype(float))}
+    D = {"p20": c <= hi_ * 0.8, "p30": c <= hi_ * 0.7, "p40": c <= hi_ * 0.6, "hi": recent((c < pl).astype(float)),
+         "c224": c < b, "c2": (c < a) & (c < b), "ma": a < b, "slope": b < b.shift(20),
+         "v2": recent(((vr >= 2) & (ch < 0)).astype(float)), "v3": recent(((vr >= 3) & (ch < 0)).astype(float))}
+    np_ = lambda d: {k: x.to_numpy(bool) for k, x in d.items()}
+    return np_(U), np_(D), 270
+
+
+def _turn_base(df: pd.DataFrame, start):
+    U, D, warm = _turn_conds(df)
+    lo = max(int(df.index.searchsorted(pd.Timestamp(start))), warm)
+    days = df.index[lo:]
+    if len(days) < 250:
+        raise ValueError("처음 270일쯤은 조건 계산에 쓰여서, 남는 기간이 1년도 안 돼요. 더 긴 기간을 골라 주세요.")
+    O, C = df["Open"].to_numpy(float)[lo:], df["Close"].to_numpy(float)[lo:]
+    r = np.log(np.append(O[2:], C[-1]) / O[1:])                # t일 종가 판단 → t+1일 시가 ~ t+2일 시가
+    ppy = len(days) / max((days[-1] - days[0]).days / 365.25, 0.5)
+    cut = lambda X: {k: x[lo:-1] for k, x in X.items()}
+    return cut(U), cut(D), days, r, ppy
+
+
+def _fill(ev: np.ndarray) -> np.ndarray:
+    """마지막으로 나온 전환(+1/−1)을 다음 전환까지 이어 붙임. 처음 전환 전은 0"""
+    T = ev.shape[-1]
+    at = np.maximum.accumulate(np.where(ev != 0, np.arange(T), 0), axis=-1)
+    return np.take_along_axis(ev, at, axis=-1)
+
+
+def turn_detail(df: pd.DataFrame, up, down, *, start, base=None) -> dict:
+    """기준 하나(상승 전환 규칙, 하락 전환 규칙)의 자세한 결과"""
+    U, D, days, r, ppy = base or _turn_base(df, start)
+    u, d = np.logical_and.reduce([U[k] for k in up]), np.logical_and.reduce([D[k] for k in down])
+    s = _fill((u & ~d).astype(np.int8) - (d & ~u).astype(np.int8))
+    edge = np.flatnonzero(np.diff(s)) + 1
+    seg = [(int(a), int(b), s[a] > 0, float(r[a:b].sum())) for a, b in zip(np.r_[0, edge], np.r_[edge, len(s)]) if s[a] != 0]
+    ups, dns = [g for g in seg if g[2]], [g for g in seg if not g[2]]
+    ann = lambda m: float(np.exp(r[m].mean() * ppy) - 1) if m.any() else None
+    k_ = DEFAULT_COSTS
+    cost = float(np.log((1 - (k_["fee"] + k_["slip"] + k_["tax"]) / 100) * (1 - (k_["fee"] + k_["slip"]) / 100)))
+    x = np.where(s > 0, r, 0.0)
+    for a, b, w, _ in ups:
+        x[b - 1] += cost
+    mdd = lambda y: float((np.exp(np.r_[0, np.cumsum(y)] - np.maximum.accumulate(np.r_[0, np.cumsum(y)])) - 1).min())
+    avg = lambda g: float(np.exp(np.mean([q[3] for q in g])) - 1) if g else None
+    return {"up_rule": up, "down_rule": down, "seg": seg, "days": days, "up": ann(s > 0), "down": ann(s < 0),
+            "up_avg": avg(ups), "down_avg": avg(dns), "up_n": len(ups), "down_n": len(dns),
+            "up_hit": _rate([g[3] > 0 for g in ups]), "down_hit": _rate([g[3] < 0 for g in dns]),
+            "len": sum(g[1] - g[0] for g in seg) / max(len(seg), 1), "share": float((s > 0).sum() / max((s != 0).sum(), 1)),
+            "ret": float(np.exp(x.sum()) - 1), "mdd": mdd(x), "bh": float(np.exp(r.sum()) - 1), "bh_mdd": mdd(r)}
+
+
+def run_turns(df: pd.DataFrame, *, start, min_len: int = 60, top_n: int = 20, progress=None) -> dict:
+    """상승 전환 규칙 × 하락 전환 규칙을 모두 비교. 장이 평균 min_len 거래일 이상 이어지고 상승장·하락장이 3번 이상씩인 것만.
+    luck[목표] = 판단을 통째로 밀어 놓은 모든 경우 중, 전체 기준의 1등 점수가 실제 1등 이상인 비율."""
+    import time as _t
+    t0 = _t.time()
+    base = _turn_base(df, start)
+    U, D, days, r, ppy = base
+    R, T = turn_rules(), len(r)
+    Um = np.array([np.logical_and.reduce([U[k] for k in c]) for c in R])
+    Dm = np.array([np.logical_and.reduce([D[k] for k in c]) for c in R])
+    sig, mean = r.std() or 1.0, r.mean()
+    fr = np.fft.rfft(r)
+    tick = _Clock(progress, 20)
+    best = {g: np.full(T, -np.inf, np.float32) for g in TURN_GOAL}
+    rows, seen = [], set()
+    for i in range(len(R)):
+        S = _fill((Um[i] & ~Dm).astype(np.int8) - (Dm & ~Um[i]).astype(np.int8))
+        nu, nd = (S > 0).sum(1), (S < 0).sum(1)
+        ch = np.diff(S, axis=1) != 0
+        st_u = (ch & (S[:, 1:] > 0)).sum(1) + (S[:, 0] > 0)
+        st_d = (ch & (S[:, 1:] < 0)).sum(1) + (S[:, 0] < 0)
+        ok = (st_u >= 3) & (st_d >= 3) & ((nu + nd) >= min_len * (st_u + st_d)) & (nu >= 0.1 * T) & (nd >= 0.1 * T)
+        keep = []
+        for j in np.flatnonzero(ok):                           # 판단이 완전히 똑같은 기준은 더 간단한 것 하나만
+            key = hash(S[j].tobytes())
+            if key not in seen:
+                seen.add(key)
+                keep.append(j)
+        if keep:
+            s, a, b = S[keep], nu[keep][:, None], nd[keep][:, None]
+            su = np.fft.irfft(fr * np.conj(np.fft.rfft((s > 0).astype(np.float64), axis=1)), T, axis=1)
+            sd = np.fft.irfft(fr * np.conj(np.fft.rfft((s < 0).astype(np.float64), axis=1)), T, axis=1)
+            sc = {"z": (su / a - sd / b) / (sig * np.sqrt(1 / a + 1 / b)), "up": (su / a - mean) * np.sqrt(a) / sig,
+                  "down": -sd / np.sqrt(b) / sig}
+            for g, x in sc.items():
+                np.maximum(best[g], x.max(0), out=best[g], casting="unsafe")
+            rows += [(i, int(j), *(float(sc[g][q, 0]) for g in TURN_GOAL)) for q, j in enumerate(keep)]
+        tick(f"전환 기준 {(i + 1) * len(R):,} / {len(R) ** 2:,}", (_t.time() - t0) * (len(R) / (i + 1) - 1))
+    if not rows:
+        raise ValueError("조건에 맞는 기준이 없어요. '장이 이어져야 하는 기간'을 줄이거나 더 긴 기간을 골라 주세요.")
+    top = {}
+    for q, g in enumerate(TURN_GOAL):
+        # 상승장 목표는 상승장에서 벌고, 하락장 목표는 하락장에서 잃은 것(점수 > 0)만 의미가 있음
+        top[g] = [(R[x[0]], R[x[1]], x[2 + q]) for x in sorted(rows, key=lambda x: -x[2 + q])[:top_n]]
+    if progress:
+        progress(1.0, f"완료 · {_fmt_sec(_t.time() - t0)} 걸림")
+    det = {g: [turn_detail(df, u, d, start=start, base=base) for u, d, _ in v] for g, v in top.items()}
+    return {"top": det, "luck": {g: float((best[g] >= best[g][0] * (1 - 1e-6)).mean()) for g in TURN_GOAL},
+            "n_all": len(R) ** 2, "n_ok": len(rows), "raw": df, "start": days[0], "days": days, "min_len": min_len,
+            "bh": det["z"][0]["bh"], "bh_mdd": det["z"][0]["bh_mdd"],
+            "per": f"{days[0]:%Y-%m-%d} ~ {days[-1]:%Y-%m-%d}", "secs": _t.time() - t0}
