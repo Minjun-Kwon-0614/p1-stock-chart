@@ -45,7 +45,7 @@ build_html = chart_lwc.build_html
 
 # 버전 표시: 버전 1 정리(2026-12-05) 이후 수정은 P1_ver1_r1, P1_ver1_r2 … 로 올림 (REV_N을 1씩)
 VERSION = "ver1"
-REV_N = 35                 # 0 = 버전 1 정리본, 이후 업데이트마다 +1
+REV_N = 36                 # 0 = 버전 1 정리본, 이후 업데이트마다 +1
 REV = f"P1_{VERSION}" + (f"_r{REV_N}" if REV_N else "")      # 예: P1_ver1_r2
 
 st.set_page_config(page_title=REV, page_icon="📈", layout="wide")
@@ -215,6 +215,18 @@ def _naver_stitched(code: str, start: str) -> pd.DataFrame:
     return pd.concat([head, chart]).sort_index()
 
 
+# 네이버 1990-01~02월 가격은 여러 종목에서 액면분할 등이 반영되지 않은 옛 가격이다 (삼성전자 2/28 43,500 → 3/2 423).
+# 맞는 비율을 알 수 없어 그 두 달은 모든 한국 종목에서 뺀다 (r36, FinanceDataReader PR #326·#327과 같은 처리)
+KR_FIRST = pd.Timestamp("1990-03-02")
+
+
+def price_jumps(df: pd.DataFrame) -> list:
+    """한국 주식에서 하루 가격제한폭(최대 ±30%)을 크게 넘는 변화 → [(날짜, 변화율)]. 상장 첫날들은 뺀다."""
+    c = df["Close"].pct_change().iloc[5:]
+    c = c[(c < -0.35) | (c > 0.5)]
+    return [(d, float(v)) for d, v in c.items()]
+
+
 @st.cache_data(ttl=600, show_spinner="주가 불러오는 중…")
 def load_prices(code: str, market: str, start: str) -> tuple[pd.DataFrame, str, list[str]]:
     """여러 소스를 시도해서 가장 오래된 날짜부터 있는 데이터를 고른다.
@@ -225,13 +237,14 @@ def load_prices(code: str, market: str, start: str) -> tuple[pd.DataFrame, str, 
     sources = (("KRX", lambda: fdr.DataReader(f"KRX:{code}", start)),
                ("네이버", lambda: _naver_stitched(code, start)),
                ("야후", lambda: _yahoo_adjusted(yahoo, start)))
-    want = pd.Timestamp(start) + pd.Timedelta(days=40)
+    want = max(pd.Timestamp(start), KR_FIRST) + pd.Timedelta(days=40)
     best, best_label, errors = pd.DataFrame(), "", []
     for label, get in sources:
         if label == "야후" and not best.empty:
             break   # 야후는 수정주가 처리 방식이 달라서 앞의 소스가 모두 실패했을 때만 쓴다
         try:
             df = _normalize(get())
+            df = df[df.index >= KR_FIRST]
             if len(df) < 5:
                 errors.append(f"{label}: 데이터 없음")
                 continue
@@ -820,6 +833,18 @@ def new_experiment(n: int) -> dict:
             "per": "전체", "size": 3}
 
 
+def jump_note(r: dict):
+    """실험에 쓴 한국 주식 데이터에 이상한 급변이 있으면 알려준다 (r36)."""
+    raw_ = r.get("raw")
+    if raw_ is None or r["target"]["m"] != "KR":
+        return
+    js = price_jumps(raw_.loc[r["start"]:])
+    if js:
+        st.warning("이 종목은 하루에 가격제한폭을 크게 넘게 변한 날이 있어요: "
+                   + ", ".join(f"{d:%Y-%m-%d} {v * 100:+.0f}%" for d, v in js[:4]) + (f" 외 {len(js) - 4}일" if len(js) > 4 else "")
+                   + ". 감자·분할이 가격에 반영되지 않았거나 거래정지 뒤 재개한 날일 수 있어서, 수익률이 틀릴 수 있어요.")
+
+
 def number_view(exp: dict, K):
     """숫자 비교 (r34): 기본 기법의 숫자를 바꿔 25가지씩 비교하고, 고른 숫자를 조합 찾기의 기법으로 넣는다."""
     eid = exp["id"]
@@ -861,6 +886,7 @@ def number_view(exp: dict, K):
     B, lab = q["bases"], ex.num_short
     st.markdown(f"<div style='font-size:12.5px;color:#666;margin-top:6px'>{html.escape(q['target']['n'])} · {q['per']} · 계산 {ex._fmt_sec(q['secs'])}"
                 f" · 같은 기간 단순보유 <b>{pc(q['bh'])}</b></div>", unsafe_allow_html=True)
+    jump_note(q)
 
     def put(keys: list):
         """고른 숫자 기법을 목록에 넣고, 이 실험의 조합 찾기 기법에서 같은 기법 자리를 바꾼다."""
@@ -1095,6 +1121,7 @@ if ss.view == "expx":
         st.markdown(f"<div style='font-size:12.5px;color:#666;margin-top:6px'>{html.escape(r['target']['n'])} · {r['per']} · "
                     f"조합 {r['n_cand']:,}개 · 계산 {ex._fmt_sec(r.get('secs', 0))} · 같은 기간 단순보유 "
                     f"<b style='color:{colr(r['bh'])}'>{pc(r['bh'])}</b></div>", unsafe_allow_html=True)
+        jump_note(r)
 
         def show_rank(kind: str, pairs: list, kname: str, min_txt: str, tag: str):
             with st.spinner("순위 정리 중…"):
