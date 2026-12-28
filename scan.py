@@ -22,6 +22,7 @@ import numpy as np
 import pandas as pd
 import requests
 
+import indicators as ind
 import markets as mk
 
 UA = {"User-Agent": "Mozilla/5.0"}
@@ -85,8 +86,7 @@ def clean(d: pd.DataFrame) -> pd.DataFrame:
 
 
 def blue(close: pd.Series) -> pd.Series:
-    """파란점선: 볼린저밴드(20, 2) 상단을 26일 앞으로 민 선"""
-    return (close.rolling(20).mean() + 2 * close.rolling(20).std(ddof=0)).shift(26)
+    return ind.blue_line(close)
 
 
 def measure(d: pd.DataFrame) -> dict | None:

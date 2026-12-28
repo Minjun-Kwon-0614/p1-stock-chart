@@ -67,6 +67,8 @@ BLOCKS = {
     "vt_down":       ("VWAP 추세가 하락 중", [("k", "버퍼 ATR 배수", 1.0, 0.0, 10.0, 0.1), ("a", "ATR 기간", 14, 2, 100, 1), ("n", "연속 일수", 2, 1, 20, 1), ("m", "거래량 배수(0=안 씀)", 1.5, 0.0, 10.0, 0.1)], "VWAP 추세 하락 중 (k{k}·ATR{a}·{n}일·거래량{m}배)"),
     "vt_flip_up":    ("VWAP 추세 상승 전환", [("k", "버퍼 ATR 배수", 1.0, 0.0, 10.0, 0.1), ("a", "ATR 기간", 14, 2, 100, 1), ("n", "연속 일수", 2, 1, 20, 1), ("m", "거래량 배수(0=안 씀)", 1.5, 0.0, 10.0, 0.1)], "VWAP 추세 상승 전환 (k{k}·ATR{a}·{n}일·거래량{m}배)"),
     "vt_flip_down":  ("VWAP 추세 하락 전환", [("k", "버퍼 ATR 배수", 1.0, 0.0, 10.0, 0.1), ("a", "ATR 기간", 14, 2, 100, 1), ("n", "연속 일수", 2, 1, 20, 1), ("m", "거래량 배수(0=안 씀)", 1.5, 0.0, 10.0, 0.1)], "VWAP 추세 하락 전환 (k{k}·ATR{a}·{n}일·거래량{m}배)"),
+    "ymgp":          ("역매공파 신호 (종목검색과 같은 기준)", [("k", "매집봉 거래량(배)", 3.0, 1.1, 20.0, 0.1), ("d", "파란점선 돌파 며칠 안", 5, 1, 20, 1), ("q", "맞아야 할 개수(4개 중)", 4, 1, 4, 1)],
+                      "역매공파 {q}가지 이상 처음 맞은 날 (거래량 {k}배 · 돌파 {d}일 안)"),
 }
 VT_TYPES = ("vt_up", "vt_down", "vt_flip_up", "vt_flip_down")
 
@@ -212,6 +214,25 @@ PRESETS = {
                 {"id": "my1s1", "type": "ma_cross_down", "n": 60},
             ]},
             "stop": 10.0, "take": 0.0, "max_hold": 0,
+            "fill": "next_open", "capital": 10_000_000, "size_mode": "all", "size_amount": 1_000_000,
+            "fee": 0.015, "tax": 0.20, "slip": 0.05,
+        },
+    },
+    # ── 기법3: 역매공파 (r43, 2026-12-28) — 매수는 종목검색과 같은 기준, 매도·손절은 임시 기본값
+    "my3": {
+        "name": "기법3 (역매공파)",
+        "tbd": False,
+        "desc": [
+            "역배열·매집봉·공구리·파란점선이 모두 맞는 종목을 사는 기법 (종목검색 탭과 같은 기준)",
+            "매수: 네 조건이 모두 맞은 첫날 → 다음 날 시가에 전액 매수",
+            "매도: 종가가 224일선 위로 올라오면(목표 도달) → 다음 날 시가에 매도",
+            "안전장치: 손절 −5%",
+            "공식 규칙이 공개돼 있지 않아 매도와 손절은 임시로 정한 값",
+        ],
+        "strategy": {
+            "buy": {"logic": "and", "conds": [{"id": "my3b1", "type": "ymgp", "k": 3.0, "d": 5, "q": 4}]},
+            "sell": {"logic": "or", "conds": [{"id": "my3s1", "type": "above_ma", "n": 224}]},
+            "stop": 5.0, "take": 0.0, "max_hold": 0,
             "fill": "next_open", "capital": 10_000_000, "size_mode": "all", "size_amount": 1_000_000,
             "fee": 0.015, "tax": 0.20, "slip": 0.05,
         },
@@ -454,6 +475,9 @@ def _cond_signal(df: pd.DataFrame, c: dict) -> pd.Series:
     if t in ("sar_up", "sar_down"):
         tr = ind.psar(hi, lo, float(g("a", 0.02)), float(g("a", 0.02)), float(g("b", 0.2)))["trend"]
         return (tr == 1) & (tr.shift(1) == -1) if t == "sar_up" else (tr == -1) & (tr.shift(1) == 1)
+    if t == "ymgp":                                  # 조건이 맞은 첫날만 신호 (손절 뒤 바로 다시 사지 않게) r43
+        s_ = ind.ymgp(df, float(g("k", 3.0)), int(g("d", 5)), int(g("q", 4)))
+        return s_ & ~s_.shift(1, fill_value=False)
     if t in VT_TYPES:
         v = ind.vwap_trend(hi, lo, cl, vo, **vt_params(c))
         return {"vt_up": v["trend"] == 1, "vt_down": v["trend"] == -1,

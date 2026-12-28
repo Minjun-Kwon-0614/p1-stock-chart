@@ -49,7 +49,7 @@ build_html = chart_lwc.build_html
 
 # 버전 표시: 버전 1 정리(2026-12-05) 이후 수정은 P1_ver1_r1, P1_ver1_r2 … 로 올림 (REV_N을 1씩)
 VERSION = "ver1"
-REV_N = 42                 # 0 = 버전 1 정리본, 이후 업데이트마다 +1
+REV_N = 43                 # 0 = 버전 1 정리본, 이후 업데이트마다 +1
 REV = f"P1_{VERSION}" + (f"_r{REV_N}" if REV_N else "")      # 예: P1_ver1_r2
 
 st.set_page_config(page_title=REV, page_icon="📈", layout="wide")
@@ -1643,6 +1643,25 @@ def scan_result(jobs: dict, cfg: dict):
     if st.button("📈 전체 차트로 보기", key=K("open")):
         open_chart(r["m"], r["c"], r["n"], r["x"])
         st.rerun()
+    if st.button("📊 시뮬레이션으로 돌려보기", key=K("send")):
+        S_all, sim = strategies(), bt.new_strategy(len(strategies()) + 1)
+        sim["name"] = f"역매공파 {r['n']}"[:30]
+        sim["buy"] = {"logic": "and", "conds": [{**bt.new_cond("ymgp"), "k": float(opt["vol"]), "d": int(opt["days"]), "q": int(opt["need"])}]}
+        sim["sell"] = {"logic": "or", "conds": [{**bt.new_cond("above_ma"), "n": 224}]}
+        sim["stop"] = 5.0
+        if r["m"] != "KR":                                         # 0.20%는 한국 주식 매도세
+            sim["tax"] = 0.0
+        S_all.append(sim)
+        save_lists()
+        open_strategy(sim["id"])
+        keys = list(dict.fromkeys(item_key(it) for l_ in L["lists"] for it in l_["items"]))
+        W = lambda n: f"st_{sim['id']}_{n}"                        # ▶ 실행 탭에 종목과 기간을 미리 채움
+        me = f"{r['m']}:{r['c']}"
+        ss[W("run_pick")] = keys.index(me) if me in keys else len(keys)
+        ss[W("run_mkt")], ss[W("run_code")] = next(k for k, v_ in CODE_OF.items() if v_ == r["m"]), r["c"]
+        ss[W("run_per")] = "전체"
+        st.rerun()
+    st.caption("매수는 지금 세부 조건 그대로, 매도는 **224일선 위로 올라오면**, 손절은 **−5%**로 채워져요. 다음 화면에서 바꿀 수 있어요.")
     raw_, _, _ = load_target({"m": r["m"], "c": r["c"], "n": r["n"], "x": r["x"]})
     if raw_.empty:
         st.caption("차트를 불러오지 못했어요.")

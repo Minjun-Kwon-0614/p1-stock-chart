@@ -203,3 +203,24 @@ def resample_ohlcv(df: pd.DataFrame, rule: str) -> pd.DataFrame:
         r = g.resample(old)
     out = r.agg({**agg, "_d": "last"}).dropna(subset=["Close"])
     return out.set_index("_d").rename_axis("Date")
+
+
+def blue_line(close: pd.Series) -> pd.Series:
+    """파란점선: 볼린저밴드(20, 2) 상단을 26일 앞으로 민 선 (r42)"""
+    return (close.rolling(20).mean() + 2 * close.rolling(20).std(ddof=0)).shift(26)
+
+
+def ymgp(df: pd.DataFrame, vol: float = 3.0, days: int = 5, need: int = 4) -> pd.Series:
+    """역매공파 네 조건 중 need개 이상이 맞은 상태인지 날마다 (r43). 종목검색(scan.measure·steps)과 같은 기준, 그날까지의 값만 사용"""
+    o, l, c, v = df["Open"], df["Low"], df["Close"], df["Volume"]
+    m1, m2, m3 = (c.rolling(n).mean() for n in (112, 224, 448))
+    avg = v.rolling(20).mean().shift(1)
+    ratio = (v / avg.where(avg > 0)).where(c > o)
+    b = blue_line(c)
+    cross = ((c > b) & (c.shift(1) <= b.shift(1))).astype(float)
+    yeok = (m1 < m2) & (m3.isna() | (m2 < m3)) & (c < m2)
+    mae = ratio.rolling(60, min_periods=1).max() >= vol
+    gong = l.rolling(20).min() >= l.shift(20).rolling(40).min() * 0.97
+    pa = (cross.rolling(int(days), min_periods=1).max() > 0) & (c >= b * 0.98)
+    ok = sum(x.astype(int) for x in (yeok, mae, gong, pa)) >= int(need)
+    return ok & (np.arange(len(c)) >= 259)
