@@ -39,7 +39,7 @@ def build_html(df: pd.DataFrame, view_start, *, chart_type: str, mas: dict, ma_c
     if prec is None:
         prec = 0 if df["Close"].median() >= 1000 else 2
     pd_ = prec                                           # 가격 소수점 자리 (큰 가격은 0자리로 용량 절약)
-    overlays = [{"name": f"{n}이평", "color": ma_colors[n], "width": ma_width.get(n, 1), "style": 0,
+    overlays = [{"name": f"{n}이평" if isinstance(n, int) else str(n), "color": ma_colors[n], "width": ma_width.get(n, 1), "style": 0,
                  "vals": _vals(s, ix, pd_)} for n, s in mas.items()]
     if bb is not None:
         overlays += [{"name": "BB상단", "color": "#8e8e8e", "width": 1, "style": 1, "vals": _vals(bb["upper"], ix, pd_)},

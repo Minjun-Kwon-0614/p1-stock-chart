@@ -34,6 +34,7 @@ import experiment as ex
 import bigmove as bm
 import indicators as ind
 import markets as mk
+import scan
 
 # 서버가 이전 버전의 보조 파일을 메모리에 들고 있지 않도록 매번 새로 읽는다 (r2 오류 원인)
 importlib.reload(ind)
@@ -43,11 +44,12 @@ importlib.reload(cloud)
 importlib.reload(bt)
 importlib.reload(ex)
 importlib.reload(bm)
+importlib.reload(scan)
 build_html = chart_lwc.build_html
 
 # 버전 표시: 버전 1 정리(2026-12-05) 이후 수정은 P1_ver1_r1, P1_ver1_r2 … 로 올림 (REV_N을 1씩)
 VERSION = "ver1"
-REV_N = 41                 # 0 = 버전 1 정리본, 이후 업데이트마다 +1
+REV_N = 42                 # 0 = 버전 1 정리본, 이후 업데이트마다 +1
 REV = f"P1_{VERSION}" + (f"_r{REV_N}" if REV_N else "")      # 예: P1_ver1_r2
 
 st.set_page_config(page_title=REV, page_icon="📈", layout="wide")
@@ -403,6 +405,8 @@ if bridge and bridge.get("back", 0) > ss.back_seen:       # 휴대폰·브라우
             go("sim")
     elif ss.view == "expx":                       # 실험 하나 → 실험 목록
         go("exp")
+    elif ss.view == "screenx":                    # 검색 하나 → 종목검색 목록
+        go("screen")
     elif ss.view in ("search", "screen", "sim", "exp"):  # 종목 추가·종목검색·시뮬레이션·실험 → 관심종목
         go("list")
     else:
@@ -465,11 +469,12 @@ header[data-testid="stHeader"] { display: none; }
 [data-testid="stLayoutWrapper"]:has(> .st-key-top_strat),
 [data-testid="stLayoutWrapper"]:has(> .st-key-top_exp),
 [data-testid="stLayoutWrapper"]:has(> .st-key-top_expx),
+[data-testid="stLayoutWrapper"]:has(> .st-key-top_screenx),
 [data-testid="stLayoutWrapper"]:has(> .st-key-top_chart) {
   position: sticky; top: 0; z-index: 1000; background: #ffffff;
 }
 .st-key-top_list, .st-key-top_search, .st-key-top_screen, .st-key-top_sim, .st-key-top_strat, .st-key-top_chart,
-.st-key-top_exp, .st-key-top_expx {
+.st-key-top_exp, .st-key-top_expx, .st-key-top_screenx {
   background: #ffffff; padding: 6px 0 8px; border-bottom: 1px solid #eceef0;
 }
 /* 아래 탭 바: 화면 맨 아래에 고정 */
@@ -510,7 +515,7 @@ TABS = [("list", "★ 관심종목"), ("screen", "🔍 종목검색"), ("sim", "
 def tab_bar(before_go=None):
     """화면 맨 아래 고정 탭 (관심종목 · 종목검색 · 시뮬레이션 · 실험 · 빈칸). 차트·종목 추가 화면에서는 안 보임.
     before_go(탭): 기법 화면처럼 나가기 전에 확인이 필요하면 False를 돌려 이동을 막음 (r25)"""
-    active = {"strat": "sim", "expx": "exp"}.get(ss.view, ss.view)
+    active = {"strat": "sim", "expx": "exp", "screenx": "screen"}.get(ss.view, ss.view)
     st.markdown(f"<style>.st-key-tab_{active} button {{ color: #e0323c !important; }}</style>",
                 unsafe_allow_html=True)
     with hrow("tabbar"):
@@ -668,19 +673,6 @@ if ss.view == "list":
     tab_bar()
     st.stop()
 
-# ================================================================ 화면 1-2: 종목검색 (탭, 조건에 맞는 종목 찾기)
-if ss.view == "screen":
-    with st.container(key="top_screen"):
-        st.markdown(f"<div style='font-size:13px;font-weight:600;color:#555;margin:-2px 0 -6px'>{REV}</div>",
-                    unsafe_allow_html=True)
-        st.markdown("#### 🔍 종목검색")
-    st.markdown(
-        "<div style='text-align:center;color:#8a9097;padding:48px 12px;line-height:1.7'>"
-        "아직 준비 중인 화면이에요.<br>여기서 조건을 고르면 맞는 종목과 일치율을 보여줄 거예요.</div>",
-        unsafe_allow_html=True)
-    tab_bar()
-    st.stop()
-
 # ================================================================ 화면 1-3: 시뮬레이션 (탭) — 내 기법 목록
 def strategies() -> list:
     return L.setdefault("strategies", [])
@@ -824,7 +816,7 @@ def exp_chart(raw_, exact, market: str, marks: list | None = None, start=None, l
     mk_.sort(key=lambda d: d["time"])
     med_ = float(raw_["Close"].tail(250).median())
     html_, h_ = build_html(raw_, start if start is not None else exact["equity"].index[0], chart_type="캔들",
-                           mas=lines or {}, ma_colors=dict(zip(lines or {}, ("#f59e0b", "#7c3aed"))),
+                           mas=lines or {}, ma_colors=dict(zip(lines or {}, ("#f59e0b", "#7c3aed", "#111827", "#2563eb"))),
                            bb=None, ich=None, panels=["거래량"], lower={}, vol_ma=ind.sma(raw_["Volume"], 20),
                            log_y=False, up=UP, down=DOWN, main_h=300, pane_h=80, markers=mk_,
                            prec=2 if market == "US" else (0 if med_ >= 1000 else 2 if med_ >= 1 else 4))
@@ -1588,6 +1580,186 @@ def trend_view(exp: dict, K):
                                     "그동안 변화": pc(float(np.exp(v) - 1)), "맞음": "○" if (v > 0) == w else "×"}
                                    for a, b, w, v in reversed(c["seg"])]), hide_index=True, height=300)
 
+
+# ================================================================ 화면 1-2: 종목검색 (탭, r42) — 시장 전체에서 조건에 맞는 종목 찾기
+@st.cache_resource
+def scan_jobs() -> dict:
+    """시장별 마지막 검색 작업 {KR/US/COIN: scan.Job}. 서버에 두어서 화면을 새로고침해도 계속 돌아간다."""
+    return {}
+
+
+def scans() -> list:
+    return L.setdefault("scans", [])
+
+
+def scan_markets(scope: str) -> list:
+    return ["KR", "US", "COIN"] if scope == "ALL" else [scope]
+
+
+def scan_result(jobs: dict, cfg: dict):
+    """끝난 검색의 결과표 + 고른 종목 차트"""
+    K = lambda n: f"sc_{cfg['id']}_{n}"
+    ms = [m for m in scan_markets(cfg["scope"]) if m in jobs]
+    with st.expander("⚙️ 세부 조건 (다시 검색하지 않아도 바로 바뀌어요)"):
+        opt = cfg.setdefault("opt", {})
+        old = json.dumps(opt, sort_keys=True)
+        seg = lambda label, vals, k, d, f: st.segmented_control(label, vals, default=opt.get(k, d) if opt.get(k, d) in vals else d, format_func=f, key=K(k))
+        v = seg("몇 가지가 맞아야 하나요?", [4, 3], "need", 4, lambda x: "4가지 모두" if x == 4 else "3가지 이상")
+        opt["need"] = v or 4
+        v = seg("매집봉: 거래량이 평소의", [1.5, 2, 3, 5], "vol", 3, lambda x: f"{x}배 이상")
+        opt["vol"] = v or 3
+        v = seg("파란점선 돌파", [1, 3, 5, 10], "days", 5, lambda x: "오늘" if x == 1 else f"최근 {x}일")
+        opt["days"] = v or 5
+        opt["liquid"] = bool(st.checkbox("거래가 너무 적은 종목 빼기", value=opt.get("liquid", True), key=K("liq"),
+                                         help="20일 평균 거래대금이 한국 10억원, 미국 1,000만 달러, 코인 10억원 미만이면 뺌"))
+        if json.dumps(opt, sort_keys=True) != old:
+            save_lists()
+    rows = scan.pick([r for m in ms for r in jobs[m].rows], **opt)
+    n_all = sum(len(jobs[m].rows) for m in ms)
+    st.markdown(f"**찾은 종목 {len(rows)}개** <span style='color:#777;font-size:13px'>/ 검사한 {n_all:,}개</span>", unsafe_allow_html=True)
+    for m in ms:
+        j = jobs[m]
+        st.caption(f"{MKT_OF[m]} · {j.when()} 검색{' (중간에 멈춤)' if j.state == 'stop' else ''} · {j.note}"
+                   + (f" · 데이터가 짧거나 거래정지라 제외 {j.short:,}개" if j.short else "") + (f" · 불러오기 실패 {j.failed:,}개" if j.failed else ""))
+    if not rows:
+        st.info("지금 조건에 맞는 종목이 없어요. 세부 조건에서 '3가지 이상'이나 더 긴 기간으로 바꿔 보세요.")
+        return
+    shown = rows[:200]
+    price = lambda r: f"{r['price']:,.2f}" if r["m"] == "US" or r["price"] < 100 else f"{r['price']:,.0f}"
+    ox = lambda b: "○" if b else "·"
+    tb = pd.DataFrame([{
+        "종목": r["n"], "역·매·공·파": "".join(ox(x) for x in r["steps"].values()), "현재가": price(r), "하루 변화": f"{r['chg'] * 100:+.1f}%",
+        "돌파": "-" if r["cross"] is None else "오늘" if r["cross"] == 0 else f"{r['cross']}일 전", "112일선 대비": f"{r['to112'] * 100:+.1f}%",
+        "224일선 대비": f"{r['to224'] * 100:+.1f}%", "매집봉": f"{r['vol']:.1f}배", "시장": r["x"] if r["m"] != "COIN" else "코인", "코드": r["c"]} for r in shown])
+    tkey = K("tbl_" + str(abs(hash(tuple(r["c"] for r in shown))) % 10 ** 8))
+    st.dataframe(tb, hide_index=True, key=tkey, on_select="rerun", selection_mode=["single-cell", "single-row"], height=min(38 + 35 * len(tb), 460))
+    st.caption("**종목을 누르면** 아래에 차트가 나와요. 많이 맞고 최근에 돌파한 순서예요." + (f" 앞의 200개만 보여요 (전체 {len(rows)}개)." if len(rows) > 200 else ""))
+    got = picked(tkey)
+    if not got or got[0][0] is None or not 0 <= int(got[0][0]) < len(shown):
+        return
+    r = shown[int(got[0][0])]
+    st.markdown(f"**{html.escape(r['n'])}** <span style='color:#777;font-size:13px'>{r['c']}</span>", unsafe_allow_html=True)
+    st.markdown("  ".join(f"{'✅' if ok else '⬜'} {scan.STEPS[k]}" for k, ok in r["steps"].items()))
+    if st.button("📈 전체 차트로 보기", key=K("open")):
+        open_chart(r["m"], r["c"], r["n"], r["x"])
+        st.rerun()
+    raw_, _, _ = load_target({"m": r["m"], "c": r["c"], "n": r["n"], "x": r["x"]})
+    if raw_.empty:
+        st.caption("차트를 불러오지 못했어요.")
+        return
+    C_ = raw_["Close"]
+    exp_chart(raw_, None, r["m"], start=raw_.index[-1] - pd.DateOffset(months=15), lines={112: ind.sma(C_, 112), 224: ind.sma(C_, 224), 448: ind.sma(C_, 448), "파란점선": scan.blue(C_)},
+              marks=[{"time": f"{r['vol_day']:%Y-%m-%d}", "position": "belowBar", "color": "#f59e0b", "shape": "arrowUp", "text": "매집봉"}] if r["steps"]["mae"] else [])
+
+
+if ss.view == "screen":
+    Q = scans()
+    with st.container(key="top_screen"):
+        st.markdown(f"<div style='font-size:13px;font-weight:600;color:#555;margin:-2px 0 -6px'>{REV}</div>", unsafe_allow_html=True)
+        with hrow():
+            st.markdown("**🔍 종목검색** <span style='color:gray;font-size:13px'>조건에 맞는 종목 찾기</span>", unsafe_allow_html=True)
+            if Q and st.button("편집" if not ss.edit else "완료", key="qedit_btn"):
+                ss.edit = not ss.edit
+                st.rerun()
+            if st.button("＋", key="qadd_btn", help="새 검색 만들기"):
+                q_new = {"id": __import__("uuid").uuid4().hex[:8], "name": f"검색 {len(Q) + 1}", "cond": "ymgp", "scope": "KR"}
+                Q.append(q_new)
+                save_lists()
+                ss.scan_id = q_new["id"]
+                go("screenx")
+                st.rerun()
+    ev = p1ui(mode="list", quotes={}, edit=ss.edit, key="qlist", default=None,
+              items=[{"k": q["id"], "n": q["name"], "c": "", "sub": f"{scan.CONDS.get(q['cond'], '')} · {scan.SCOPES.get(q['scope'], '')}", "rt": "", "rs": "", "rc": ""} for q in Q],
+              empty="오른쪽 위 ＋를 눌러 검색을 만들어 보세요. 조건과 범위를 고르면 맞는 종목을 찾아줘요.")
+    if new_event(ev):
+        i = ev.get("i", -1)
+        if ev["type"] == "reorder":
+            order = ev.get("order") or []
+            if sorted(order) == list(range(len(Q))):
+                L["scans"] = [Q[k] for k in order]
+                save_lists()
+                st.rerun()
+        elif 0 <= i < len(Q):
+            if ev["type"] == "remove":
+                Q.pop(i)
+                save_lists()
+                st.rerun()
+            elif ev["type"] == "open":
+                ss.scan_id = Q[i]["id"]
+                go("screenx")
+                st.rerun()
+    tab_bar()
+    st.stop()
+
+if ss.view == "screenx":
+    cfg = next((x for x in scans() if x["id"] == ss.get("scan_id")), None)
+    if cfg is None:
+        go("screen")
+        st.rerun()
+    K = lambda name: f"sc_{cfg['id']}_{name}"
+    before = json.dumps(cfg, sort_keys=True, ensure_ascii=False)
+    with st.container(key="top_screenx"):
+        with hrow():
+            if st.button("←", key="screenx_back"):
+                go("screen")
+                st.rerun()
+            st.markdown(f"**🔍 {html.escape(cfg['name'])}** <span style='color:gray;font-size:12px'>바꾸면 바로 저장돼요</span>", unsafe_allow_html=True)
+    cfg["name"] = (st.text_input("검색 이름", value=cfg["name"], key=K("name")).strip() or cfg["name"])[:30]
+    cfg["cond"] = st.segmented_control("검색 조건", list(scan.CONDS), default=cfg["cond"] if cfg["cond"] in scan.CONDS else "ymgp",
+                                       format_func=lambda k: scan.CONDS[k], key=K("cond")) or cfg["cond"]
+    if cfg["cond"] == "ymgp":
+        with st.expander("❓ 역매공파를 어떻게 판단하나요?"):
+            st.markdown(
+                "- **역**배열: 112일선 < 224일선 < 448일선이고, 종가가 224일선 아래\n"
+                "- **매**집봉: 최근 60일 안에 거래량이 평소(직전 20일 평균)의 3배 이상 터진 양봉\n"
+                "- **공**구리: 최근 20일 저가가 그 앞 40일 저가를 깨지 않음 (바닥이 버팀)\n"
+                "- **파**란점선: 볼린저밴드(20, 2) 상단을 26일 앞으로 민 선. 종가가 최근 5일 안에 이 선을 뚫고 지금도 위에 있음\n\n"
+                "공식 수식이 공개돼 있지 않아서 공개된 설명을 바탕으로 정한 기준이에요. 실제로 쓰시는 기준과 다르면 바꿀 수 있어요.")
+    cfg["scope"] = st.segmented_control("검색 범위", list(scan.SCOPES), default=cfg["scope"] if cfg["scope"] in scan.SCOPES else "KR",
+                                        format_func=lambda k: scan.SCOPES[k], key=K("scope")) or cfg["scope"]
+    if json.dumps(cfg, sort_keys=True, ensure_ascii=False) != before:
+        save_lists()
+    if cfg["cond"] == "soon":
+        st.info("이 조건은 아직 준비 중이에요. 어떤 조건을 넣을지 정하면 만들어 드릴게요.")
+        tab_bar()
+        st.stop()
+    jobs, ms = scan_jobs(), scan_markets(cfg["scope"])
+    busy = [m for m in ms if m in jobs and jobs[m].state == "run"]
+    if not busy:
+        st.caption({"KR": "코스피·코스닥 전 종목을 하나씩 확인해서 몇 분 걸릴 수 있어요.", "US": "시가총액 큰 순서로 약 900개를 확인해요. 몇 분 걸릴 수 있어요.",
+                    "COIN": "업비트 원화 코인 전부를 확인해요. 몇 분 걸릴 수 있어요.", "ALL": "한국·미국·코인을 한꺼번에 확인해요. 몇 분 걸릴 수 있어요."}[cfg["scope"]]
+                   + " 화면을 꺼도 검색은 계속돼요.")
+        if st.button("🔍 다시 검색" if any(m in jobs for m in ms) else "🔍 검색 시작", type="primary", key=K("go")):
+            for m in ms:
+                jobs[m] = scan.Job(m)
+            st.rerun()
+    else:
+        @st.fragment(run_every=2)
+        def scan_progress():
+            live = [m for m in ms if m in jobs and jobs[m].state == "run"]
+            if not live:
+                st.rerun()                                         # 끝남 → 화면 전체를 다시 그려 결과 표시
+            for m in ms:
+                j = jobs.get(m)
+                if j is None:
+                    continue
+                left = j.left() if j.state == "run" else None
+                txt = ("종목 목록 불러오는 중…" if not j.total else f"{j.done:,} / {j.total:,}" + (f" · 남은 시간 약 {ex._fmt_sec(left)}" if left is not None else "")
+                       if j.state == "run" else "완료" if j.state == "done" else "멈춤")
+                st.progress(min(j.frac, 1.0), text=f"{MKT_OF[m]} · {txt}")
+            if st.button("⏹ 멈추기 (지금까지 찾은 것만 보기)", key=K("stop")):
+                for m in live:
+                    jobs[m].cancel.set()
+        scan_progress()
+        tab_bar()
+        st.stop()
+    for m in ms:
+        if m in jobs and jobs[m].state == "error":
+            st.error(f"{MKT_OF[m]} 검색에 실패했어요. ({jobs[m].error}) 잠시 뒤에 다시 해 보세요.")
+    if any(m in jobs and jobs[m].rows for m in ms):
+        scan_result(jobs, cfg)
+    tab_bar()
+    st.stop()
 
 if ss.view == "exp":
     E = experiments()
