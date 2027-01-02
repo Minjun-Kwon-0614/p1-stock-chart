@@ -219,7 +219,8 @@ def ymgp(df: pd.DataFrame, vol: float = 3.0, days: int = 5, need: int = 4) -> pd
     b = blue_line(c)
     cross = ((c > b) & (c.shift(1) <= b.shift(1))).astype(float)
     yeok = (m1 < m2) & (m3.isna() | (m2 < m3)) & (c < m2)
-    mae = ratio.rolling(60, min_periods=1).max() >= vol
+    # vol 0 = 매집봉(거래량) 조건을 안 봄 (ver2_r3)
+    mae = ratio.rolling(60, min_periods=1).max() >= vol if vol > 0 else pd.Series(True, index=c.index)
     gong = l.rolling(20).min() >= l.shift(20).rolling(40).min() * 0.97
     pa = (cross.rolling(int(days), min_periods=1).max() > 0) & (c >= b * 0.98)
     ok = sum(x.astype(int) for x in (yeok, mae, gong, pa)) >= int(need)

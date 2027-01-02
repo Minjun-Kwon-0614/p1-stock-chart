@@ -51,7 +51,7 @@ build_html = chart_lwc.build_html
 
 # 버전 표시: 버전 1 정리(2026-12-05) 이후 수정은 P1_ver1_r1, P1_ver1_r2 … 로 올림 (REV_N을 1씩)
 VERSION = "ver2"
-REV_N = 2                  # 0 = 버전 정리본, 이후 업데이트마다 +1
+REV_N = 3                  # 0 = 버전 정리본, 이후 업데이트마다 +1
 REV = f"P1_{VERSION}" + (f"_r{REV_N}" if REV_N else "")      # 예: P1_ver1_r2
 
 st.set_page_config(page_title=REV, page_icon="📈", layout="wide")
@@ -1830,7 +1830,12 @@ def trial_view(exp: dict, T: dict, VS: dict, vn: int, Q):
                 start_ = raw_.index[-1] - pd.DateOffset(years=yrs) if yrs else raw_.index[0]
                 try:
                     res = {n: bt.run(raw_, trials.spec_for(v, target["m"]), start=start_, fractional=(target["m"] == "COIN")) for n, v in VS.items()}
-                    ss[Q("res")] = {"res": res, "raw": raw_, "target": dict(target), "per": per, "start": start_, "src": src_}
+                    cmp_ = None                       # 비교 대상 시험 (예: 거래량 조건이 있는 원래 역매공파)
+                    if T.get("vs"):
+                        t_, n_ = trials.find(T["vs"][0]), T["vs"][1]
+                        v_ = next(v for v in t_["versions"] if v["v"] == n_)
+                        cmp_ = (f"{t_['name']} v{n_}", bt.run(raw_, trials.spec_for(v_, target["m"]), start=start_, fractional=(target["m"] == "COIN"))["stats"])
+                    ss[Q("res")] = {"cmp": cmp_, "res": res, "raw": raw_, "target": dict(target), "per": per, "start": start_, "src": src_}
                     S_ = res[max(VS)]["stats"]
                     log = [x for x in L.get("trial_log", []) if not (x["t"] == T["id"] and x["v"] == max(VS) and x["c"] == target["c"] and x["p"] == per)]
                     L["trial_log"] = ([{"t": T["id"], "v": max(VS), "c": target["c"], "n": target["n"], "p": per, "ret": S_["총수익률"], "bh": S_["단순보유"],
@@ -1846,9 +1851,11 @@ def trial_view(exp: dict, T: dict, VS: dict, vn: int, Q):
         S_, tr = r["stats"], r["trades"]
         st.markdown(f"**{html.escape(name)}** · {q['per']} · v{vn} <span style='color:#777;font-size:12.5px'>{S_['기간']} · 출처 {html.escape(q.get('src') or '-')}</span>", unsafe_allow_html=True)
         jump_note({"raw": q["raw"], "target": q["target"], "start": q["start"]})
-        st.dataframe(pd.DataFrame([{"": f"v{n}" + (" ◀" if n == vn and len(q["res"]) > 1 else ""), "수익률": pct(x["stats"]["총수익률"]), "최대낙폭": pct(x["stats"]["최대낙폭"]),
-                                    "거래": f"{x['stats']['거래횟수']}번", "승률": rate(x["stats"]["승률"]), "한 번당 평균": pct(x["stats"]["평균수익"]),
-                                    "보유 비중": rate(x["stats"]["보유비중"])} for n, x in sorted(q["res"].items(), reverse=True)]
+        line_ = lambda label, x: {"": label, "수익률": pct(x["총수익률"]), "최대낙폭": pct(x["최대낙폭"]), "거래": f"{x['거래횟수']}번", "승률": rate(x["승률"]),
+                                  "한 번당 평균": pct(x["평균수익"]), "보유 비중": rate(x["보유비중"])}
+        st.dataframe(pd.DataFrame([line_(("이 시험" if len(q["res"]) == 1 else f"v{n}") + (" ◀" if n == vn and len(q["res"]) > 1 else ""), x["stats"])
+                                   for n, x in sorted(q["res"].items(), reverse=True)]
+                                  + ([line_(*q["cmp"])] if q.get("cmp") else [])
                                   + [{"": "계속 보유", "수익률": pct(S_["단순보유"]), "최대낙폭": pct(S_["단순보유낙폭"]), "거래": "-", "승률": "-", "한 번당 평균": "-",
                                       "보유 비중": "100%"}]), hide_index=True)
         if len(tr):
@@ -1869,6 +1876,9 @@ def trial_view(exp: dict, T: dict, VS: dict, vn: int, Q):
         rows = [f"[{REV}] {T['name']} v{vn} / {name}({q['target']['c']}) / {q['per']} ({S_['기간']}) / 출처 {q.get('src') or '-'}",
                 f"수익률 {pct(S_['총수익률'])}, 계속 보유 {pct(S_['단순보유'])} / 낙폭 {pct(S_['최대낙폭'])}, 계속 보유 {pct(S_['단순보유낙폭'])}",
                 f"거래 {S_['거래횟수']}번, 승률 {rate(S_['승률'])}, 한 번당 {pct(S_['평균수익'])}, 보유 비중 {rate(S_['보유비중'])}"]
+        if q.get("cmp"):
+            c_ = q["cmp"][1]
+            rows.append(f"비교 [{q['cmp'][0]}]: 수익률 {pct(c_['총수익률'])}, 낙폭 {pct(c_['최대낙폭'])}, 거래 {c_['거래횟수']}번, 승률 {rate(c_['승률'])}, 한 번당 {pct(c_['평균수익'])}")
         if len(tr):
             rows.append("판 이유: " + ", ".join(f"{k} {int(w['size'])}번({pct(w['mean'])})" for k, w in why.iterrows()))
             rows.append("최근 거래: " + " | ".join(f"{x['매수일']:%y.%m.%d}~{x['매도일']:%y.%m.%d} {pct(x['수익률'])} {x['사유']}" for _, x in tr.iloc[::-1].head(8).iterrows()))
