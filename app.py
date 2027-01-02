@@ -51,7 +51,7 @@ build_html = chart_lwc.build_html
 
 # 버전 표시: 버전 1 정리(2026-12-05) 이후 수정은 P1_ver1_r1, P1_ver1_r2 … 로 올림 (REV_N을 1씩)
 VERSION = "ver2"
-REV_N = 1                  # 0 = 버전 정리본, 이후 업데이트마다 +1
+REV_N = 2                  # 0 = 버전 정리본, 이후 업데이트마다 +1
 REV = f"P1_{VERSION}" + (f"_r{REV_N}" if REV_N else "")      # 예: P1_ver1_r2
 
 st.set_page_config(page_title=REV, page_icon="📈", layout="wide")
@@ -196,6 +196,20 @@ def _naver_sise_json(code: str, start: str) -> pd.DataFrame:
     return df.set_index("Date").sort_index()
 
 
+def _naver_api(code: str, start: str) -> pd.DataFrame:
+    """네이버 증권 차트 API: 상장일부터 수정주가 전체 (FinanceDataReader 0.9.210+의 네이버 소스와 같은 주소, ver2_r2)"""
+    r = requests.get(f"https://api.stock.naver.com/chart/domestic/item/{code}/day", timeout=25, headers={"User-Agent": "Mozilla/5.0"},
+                     params={"startDateTime": pd.Timestamp(start).strftime("%Y%m%d0000"), "endDateTime": date.today().strftime("%Y%m%d0000")})
+    r.raise_for_status()
+    rows = r.json()
+    if not rows:
+        return pd.DataFrame()
+    df = pd.DataFrame(rows).rename(columns={"localDate": "Date", "openPrice": "Open", "highPrice": "High", "lowPrice": "Low",
+                                            "closePrice": "Close", "accumulatedTradingVolume": "Volume"})
+    df["Date"] = pd.to_datetime(df["Date"].astype(str), format="%Y%m%d")
+    return df.set_index("Date").sort_index()
+
+
 def _naver_stitched(code: str, start: str) -> pd.DataFrame:
     """네이버 차트 데이터(수정주가)를 기본으로, 그보다 오래된 구간은 일별시세 데이터로 이어 붙인다.
 
@@ -240,8 +254,10 @@ def load_prices(code: str, market: str, start: str) -> tuple[pd.DataFrame, str, 
     요청한 시작일 근처(40일 이내)부터 데이터가 있는 소스를 찾으면 바로 멈춘다.
     """
     yahoo = f"YAHOO:{code}.{'KQ' if market.startswith('KOSDAQ') else 'KS'}"
-    sources = (("KRX", lambda: fdr.DataReader(f"KRX:{code}", start)),
-               ("네이버", lambda: _naver_stitched(code, start)),
+    # KRX(fdr 'KRX:')는 쓰지 않는다: 액면분할이 반영되지 않은 당시 가격이다 (ver2_r2).
+    # 2026-12-25부터 KRX 접속이 풀려, 예전에는 실패해서 넘어가던 이 소스의 가격이 그대로 들어오는 문제가 있었다
+    sources = (("네이버", lambda: _naver_api(code, start)),
+               ("네이버(이어 붙임)", lambda: _naver_stitched(code, start)),
                ("야후", lambda: _yahoo_adjusted(yahoo, start)))
     want = max(pd.Timestamp(start), KR_FIRST) + pd.Timedelta(days=40)
     best, best_label, errors = pd.DataFrame(), "", []
@@ -1814,7 +1830,7 @@ def trial_view(exp: dict, T: dict, VS: dict, vn: int, Q):
                 start_ = raw_.index[-1] - pd.DateOffset(years=yrs) if yrs else raw_.index[0]
                 try:
                     res = {n: bt.run(raw_, trials.spec_for(v, target["m"]), start=start_, fractional=(target["m"] == "COIN")) for n, v in VS.items()}
-                    ss[Q("res")] = {"res": res, "raw": raw_, "target": dict(target), "per": per, "start": start_}
+                    ss[Q("res")] = {"res": res, "raw": raw_, "target": dict(target), "per": per, "start": start_, "src": src_}
                     S_ = res[max(VS)]["stats"]
                     log = [x for x in L.get("trial_log", []) if not (x["t"] == T["id"] and x["v"] == max(VS) and x["c"] == target["c"] and x["p"] == per)]
                     L["trial_log"] = ([{"t": T["id"], "v": max(VS), "c": target["c"], "n": target["n"], "p": per, "ret": S_["총수익률"], "bh": S_["단순보유"],
@@ -1828,7 +1844,7 @@ def trial_view(exp: dict, T: dict, VS: dict, vn: int, Q):
             st.caption("⚠️ 종목이나 기간을 바꿨어요. 아래는 이전 결과예요 — 다시 돌려 주세요.")
         r, name = q["res"][vn], q["target"]["n"]
         S_, tr = r["stats"], r["trades"]
-        st.markdown(f"**{html.escape(name)}** · {q['per']} · v{vn} <span style='color:#777;font-size:12.5px'>{S_['기간']}</span>", unsafe_allow_html=True)
+        st.markdown(f"**{html.escape(name)}** · {q['per']} · v{vn} <span style='color:#777;font-size:12.5px'>{S_['기간']} · 출처 {html.escape(q.get('src') or '-')}</span>", unsafe_allow_html=True)
         jump_note({"raw": q["raw"], "target": q["target"], "start": q["start"]})
         st.dataframe(pd.DataFrame([{"": f"v{n}" + (" ◀" if n == vn and len(q["res"]) > 1 else ""), "수익률": pct(x["stats"]["총수익률"]), "최대낙폭": pct(x["stats"]["최대낙폭"]),
                                     "거래": f"{x['stats']['거래횟수']}번", "승률": rate(x["stats"]["승률"]), "한 번당 평균": pct(x["stats"]["평균수익"]),
@@ -1850,7 +1866,7 @@ def trial_view(exp: dict, T: dict, VS: dict, vn: int, Q):
             with st.expander(f"거래 내역 {len(tr)}번 (최근 것부터)"):
                 st.dataframe(pd.DataFrame([{"산 날": f"{x['매수일']:%Y-%m-%d}", "판 날": f"{x['매도일']:%Y-%m-%d}", "수익률": pct(x["수익률"]),
                                             "보유일": int(x["보유일"]), "이유": x["사유"]} for _, x in tr.iloc[::-1].iterrows()]), hide_index=True, height=300)
-        rows = [f"[{REV}] {T['name']} v{vn} / {name}({q['target']['c']}) / {q['per']} ({S_['기간']})",
+        rows = [f"[{REV}] {T['name']} v{vn} / {name}({q['target']['c']}) / {q['per']} ({S_['기간']}) / 출처 {q.get('src') or '-'}",
                 f"수익률 {pct(S_['총수익률'])}, 계속 보유 {pct(S_['단순보유'])} / 낙폭 {pct(S_['최대낙폭'])}, 계속 보유 {pct(S_['단순보유낙폭'])}",
                 f"거래 {S_['거래횟수']}번, 승률 {rate(S_['승률'])}, 한 번당 {pct(S_['평균수익'])}, 보유 비중 {rate(S_['보유비중'])}"]
         if len(tr):
