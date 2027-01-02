@@ -35,6 +35,7 @@ import bigmove as bm
 import indicators as ind
 import markets as mk
 import scan
+import trials
 
 # 서버가 이전 버전의 보조 파일을 메모리에 들고 있지 않도록 매번 새로 읽는다 (r2 오류 원인)
 importlib.reload(ind)
@@ -45,11 +46,12 @@ importlib.reload(bt)
 importlib.reload(ex)
 importlib.reload(bm)
 importlib.reload(scan)
+importlib.reload(trials)
 build_html = chart_lwc.build_html
 
 # 버전 표시: 버전 1 정리(2026-12-05) 이후 수정은 P1_ver1_r1, P1_ver1_r2 … 로 올림 (REV_N을 1씩)
-VERSION = "ver1"
-REV_N = 43                 # 0 = 버전 1 정리본, 이후 업데이트마다 +1
+VERSION = "ver2"
+REV_N = 0                  # 0 = 버전 정리본, 이후 업데이트마다 +1
 REV = f"P1_{VERSION}" + (f"_r{REV_N}" if REV_N else "")      # 예: P1_ver1_r2
 
 st.set_page_config(page_title=REV, page_icon="📈", layout="wide")
@@ -407,7 +409,9 @@ if bridge and bridge.get("back", 0) > ss.back_seen:       # 휴대폰·브라우
         go("exp")
     elif ss.view == "screenx":                    # 검색 하나 → 종목검색 목록
         go("screen")
-    elif ss.view in ("search", "screen", "sim", "exp"):  # 종목 추가·종목검색·시뮬레이션·실험 → 관심종목
+    elif ss.view == "trialx":                     # 시험 하나 → 시험 목록
+        go("trial")
+    elif ss.view in ("search", "screen", "sim", "exp", "trial"):  # 종목 추가·종목검색·시뮬레이션·실험 → 관심종목
         go("list")
     else:
         ss.ask_exit = True
@@ -470,11 +474,13 @@ header[data-testid="stHeader"] { display: none; }
 [data-testid="stLayoutWrapper"]:has(> .st-key-top_exp),
 [data-testid="stLayoutWrapper"]:has(> .st-key-top_expx),
 [data-testid="stLayoutWrapper"]:has(> .st-key-top_screenx),
+[data-testid="stLayoutWrapper"]:has(> .st-key-top_trial),
+[data-testid="stLayoutWrapper"]:has(> .st-key-top_trialx),
 [data-testid="stLayoutWrapper"]:has(> .st-key-top_chart) {
   position: sticky; top: 0; z-index: 1000; background: #ffffff;
 }
 .st-key-top_list, .st-key-top_search, .st-key-top_screen, .st-key-top_sim, .st-key-top_strat, .st-key-top_chart,
-.st-key-top_exp, .st-key-top_expx, .st-key-top_screenx {
+.st-key-top_exp, .st-key-top_expx, .st-key-top_screenx, .st-key-top_trial, .st-key-top_trialx {
   background: #ffffff; padding: 6px 0 8px; border-bottom: 1px solid #eceef0;
 }
 /* 아래 탭 바: 화면 맨 아래에 고정 */
@@ -485,7 +491,7 @@ header[data-testid="stHeader"] { display: none; }
 }
 .st-key-tabbar { gap: 4px !important; max-width: 720px; margin: 0 auto; }
 .st-key-tabbar > div { flex: 1 1 0 !important; min-width: 0; }
-.st-key-tabbar button p { font-size: 11.5px !important; white-space: normal; line-height: 1.2; word-break: keep-all; }
+.st-key-tabbar button p { font-size: 10.5px !important; white-space: normal; line-height: 1.2; word-break: keep-all; }
 .st-key-tabbar button { width: 100%; border: 0 !important; background: transparent !important; padding: 0 2px !important;
   min-height: 50px; color: #8a9097 !important; font-weight: 600; box-shadow: none !important; }
 [data-testid="stMainBlockContainer"]:has(.st-key-tabbar) { padding-bottom: 88px !important; }
@@ -509,13 +515,13 @@ def wide_button(label, **kw):
         return st.button(label, use_container_width=True, **kw)
 
 
-TABS = [("list", "★ 관심종목"), ("screen", "🔍 종목검색"), ("sim", "📊 시뮬레이션"), ("exp", "🧪 실험")]
+TABS = [("list", "★ 관심종목"), ("trial", "🔬 시험"), ("screen", "🔍 종목검색"), ("sim", "📊 시뮬레이션"), ("exp", "🧪 실험")]
 
 
 def tab_bar(before_go=None):
     """화면 맨 아래 고정 탭 (관심종목 · 종목검색 · 시뮬레이션 · 실험 · 빈칸). 차트·종목 추가 화면에서는 안 보임.
     before_go(탭): 기법 화면처럼 나가기 전에 확인이 필요하면 False를 돌려 이동을 막음 (r25)"""
-    active = {"strat": "sim", "expx": "exp", "screenx": "screen"}.get(ss.view, ss.view)
+    active = {"strat": "sim", "expx": "exp", "screenx": "screen", "trialx": "trial"}.get(ss.view, ss.view)
     st.markdown(f"<style>.st-key-tab_{active} button {{ color: #e0323c !important; }}</style>",
                 unsafe_allow_html=True)
     with hrow("tabbar"):
@@ -1777,6 +1783,109 @@ if ss.view == "screenx":
             st.error(f"{MKT_OF[m]} 검색에 실패했어요. ({jobs[m].error}) 잠시 뒤에 다시 해 보세요.")
     if any(m in jobs and jobs[m].rows for m in ms):
         scan_result(jobs, cfg)
+    tab_bar()
+    st.stop()
+
+# ================================================================ 화면: 시험 (탭, ver2) — 대화로 정한 기법을 종목·기간만 골라 돌려 본다
+if ss.view == "trial":
+    with st.container(key="top_trial"):
+        st.markdown(f"<div style='font-size:13px;font-weight:600;color:#555;margin:-2px 0 -6px'>{REV}</div>", unsafe_allow_html=True)
+        st.markdown("**🔬 시험** <span style='color:gray;font-size:13px'>종목과 기간만 골라 돌려 보기</span>", unsafe_allow_html=True)
+    ev = p1ui(mode="list", quotes={}, edit=False, key="tlist", default=None, empty="아직 시험이 없어요.",
+              items=[{"k": t["id"], "n": t["name"], "c": "", "sub": f"v{t['versions'][-1]['v']} · {t['goal']}", "rt": "", "rs": "", "rc": ""}
+                     for t in trials.TRIALS])
+    if new_event(ev) and ev["type"] == "open" and 0 <= ev.get("i", -1) < len(trials.TRIALS):
+        ss.trial_id = trials.TRIALS[ev["i"]]["id"]
+        go("trialx")
+        st.rerun()
+    tab_bar()
+    st.stop()
+
+if ss.view == "trialx":
+    T = trials.find(ss.get("trial_id"))
+    if T is None:
+        go("trial")
+        st.rerun()
+    K = lambda name: f"tr_{T['id']}_{name}"
+    pct = lambda v: "-" if v is None else f"{v * 100:+,.1f}%"
+    rate = lambda v: "-" if v is None else f"{v * 100:.0f}%"
+    with st.container(key="top_trialx"):
+        with hrow():
+            if st.button("←", key="trialx_back"):
+                go("trial")
+                st.rerun()
+            st.markdown(f"**🔬 {html.escape(T['name'])}** <span style='color:gray;font-size:12px'>{REV}</span>", unsafe_allow_html=True)
+    st.caption(T["goal"])
+    VS = {v["v"]: v for v in T["versions"]}
+    vn = max(VS)
+    if len(VS) > 1:
+        vn = st.segmented_control("버전", sorted(VS, reverse=True), default=vn, format_func=lambda n: f"v{n}", key=K("v")) or vn
+    V = VS[vn]
+    with st.expander(f"📋 v{vn} 규칙 보기"):
+        st.markdown(f"**바뀐 점** ({V['date']}): {V['change']}\n\n**살 때**\n\n" + "\n".join(f"- {x}" for x in V["buy_text"])
+                    + "\n\n**팔 때**\n\n" + "\n".join(f"- {x}" for x in V["sell_text"]))
+    target = target_picker(K)
+    per = st.segmented_control("기간", ["1년", "3년", "5년", "10년", "전체"], default="전체", key=K("per")) or "전체"
+    if st.button("▶ 돌려보기", type="primary", key=K("go"), disabled=target is None) and target:
+        with st.spinner("과거 데이터로 계산 중…"):
+            raw_, src_, _ = load_target(target)
+            if raw_.empty:
+                st.error(f"{target['n']} 데이터를 불러오지 못했어요.")
+            else:
+                yrs = {"1년": 1, "3년": 3, "5년": 5, "10년": 10}.get(per)
+                start_ = raw_.index[-1] - pd.DateOffset(years=yrs) if yrs else raw_.index[0]
+                try:
+                    res = {n: bt.run(raw_, trials.spec_for(v, target["m"]), start=start_, fractional=(target["m"] == "COIN")) for n, v in VS.items()}
+                    ss[K("res")] = {"res": res, "raw": raw_, "target": dict(target), "per": per, "start": start_}
+                    S_ = res[max(VS)]["stats"]
+                    log = [x for x in L.get("trial_log", []) if not (x["t"] == T["id"] and x["v"] == max(VS) and x["c"] == target["c"] and x["p"] == per)]
+                    L["trial_log"] = ([{"t": T["id"], "v": max(VS), "c": target["c"], "n": target["n"], "p": per, "ret": S_["총수익률"], "bh": S_["단순보유"],
+                                        "mdd": S_["최대낙폭"], "k": S_["거래횟수"], "win": S_["승률"], "avg": S_["평균수익"]}] + log)[:60]
+                    save_lists()
+                except Exception as e:
+                    st.error(f"계산 실패: {e}")
+    q = ss.get(K("res"))
+    if q and vn in q["res"]:
+        if target is None or target["c"] != q["target"]["c"] or per != q["per"]:
+            st.caption("⚠️ 종목이나 기간을 바꿨어요. 아래는 이전 결과예요 — 다시 돌려 주세요.")
+        r, name = q["res"][vn], q["target"]["n"]
+        S_, tr = r["stats"], r["trades"]
+        st.markdown(f"**{html.escape(name)}** · {q['per']} · v{vn} <span style='color:#777;font-size:12.5px'>{S_['기간']}</span>", unsafe_allow_html=True)
+        jump_note({"raw": q["raw"], "target": q["target"], "start": q["start"]})
+        st.dataframe(pd.DataFrame([{"": f"v{n}" + (" ◀" if n == vn and len(q["res"]) > 1 else ""), "수익률": pct(x["stats"]["총수익률"]), "최대낙폭": pct(x["stats"]["최대낙폭"]),
+                                    "거래": f"{x['stats']['거래횟수']}번", "승률": rate(x["stats"]["승률"]), "한 번당 평균": pct(x["stats"]["평균수익"]),
+                                    "보유 비중": rate(x["stats"]["보유비중"])} for n, x in sorted(q["res"].items(), reverse=True)]
+                                  + [{"": "계속 보유", "수익률": pct(S_["단순보유"]), "최대낙폭": pct(S_["단순보유낙폭"]), "거래": "-", "승률": "-", "한 번당 평균": "-",
+                                      "보유 비중": "100%"}]), hide_index=True)
+        if len(tr):
+            why = tr.groupby("사유")["수익률"].agg(["size", "mean"])
+            st.caption("판 이유: " + " · ".join(f"{k} {int(w['size'])}번 (평균 {pct(w['mean'])})" for k, w in why.iterrows()))
+            if len(tr) < 20:
+                st.caption(f"⚠️ 거래가 {len(tr)}번뿐이라 이 종목 결과만으로 좋고 나쁨을 정하기는 어려워요.")
+        else:
+            st.info("이 기간에는 판 거래가 없어요." + ("" if r["open"] else " 매수 조건이 맞은 날도 없었어요."))
+        if r["open"]:
+            st.caption(f"지금 보유 중: {r['open']['entry']:%Y-%m-%d} 매수, {pct(r['open']['ret'])} (수익률에 포함)")
+        C_ = q["raw"]["Close"]
+        exp_chart(q["raw"], r, q["target"]["m"], lines={n: scan.blue(C_) if n == "파란점선" else ind.sma(C_, n) for n in T["lines"]})
+        if len(tr):
+            with st.expander(f"거래 내역 {len(tr)}번 (최근 것부터)"):
+                st.dataframe(pd.DataFrame([{"산 날": f"{x['매수일']:%Y-%m-%d}", "판 날": f"{x['매도일']:%Y-%m-%d}", "수익률": pct(x["수익률"]),
+                                            "보유일": int(x["보유일"]), "이유": x["사유"]} for _, x in tr.iloc[::-1].iterrows()]), hide_index=True, height=300)
+        rows = [f"[{REV}] {T['name']} v{vn} / {name}({q['target']['c']}) / {q['per']} ({S_['기간']})",
+                f"수익률 {pct(S_['총수익률'])}, 계속 보유 {pct(S_['단순보유'])} / 낙폭 {pct(S_['최대낙폭'])}, 계속 보유 {pct(S_['단순보유낙폭'])}",
+                f"거래 {S_['거래횟수']}번, 승률 {rate(S_['승률'])}, 한 번당 {pct(S_['평균수익'])}, 보유 비중 {rate(S_['보유비중'])}"]
+        if len(tr):
+            rows.append("판 이유: " + ", ".join(f"{k} {int(w['size'])}번({pct(w['mean'])})" for k, w in why.iterrows()))
+            rows.append("최근 거래: " + " | ".join(f"{x['매수일']:%y.%m.%d}~{x['매도일']:%y.%m.%d} {pct(x['수익률'])} {x['사유']}" for _, x in tr.iloc[::-1].head(8).iterrows()))
+        st.markdown("**결과 복사** <span style='color:#777;font-size:12.5px'>오른쪽 위 복사 버튼을 눌러 대화창에 붙여 넣으세요</span>", unsafe_allow_html=True)
+        st.code("\n".join(rows), language=None, wrap_lines=True)
+    log = [x for x in L.get("trial_log", []) if x["t"] == T["id"]]
+    if log:
+        with st.expander(f"지금까지 돌려 본 기록 {len(log)}개"):
+            st.dataframe(pd.DataFrame([{"종목": x["n"], "기간": x["p"], "버전": f"v{x['v']}", "수익률": pct(x["ret"]), "계속 보유": pct(x["bh"]), "낙폭": pct(x["mdd"]),
+                                        "거래": x["k"], "승률": rate(x["win"]), "한 번당": pct(x["avg"])} for x in log]), hide_index=True)
+            st.caption("이 기기에 저장돼요 (최근 60개).")
     tab_bar()
     st.stop()
 
