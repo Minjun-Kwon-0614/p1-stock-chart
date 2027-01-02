@@ -51,7 +51,7 @@ build_html = chart_lwc.build_html
 
 # 버전 표시: 버전 1 정리(2026-12-05) 이후 수정은 P1_ver1_r1, P1_ver1_r2 … 로 올림 (REV_N을 1씩)
 VERSION = "ver2"
-REV_N = 0                  # 0 = 버전 정리본, 이후 업데이트마다 +1
+REV_N = 1                  # 0 = 버전 정리본, 이후 업데이트마다 +1
 REV = f"P1_{VERSION}" + (f"_r{REV_N}" if REV_N else "")      # 예: P1_ver1_r2
 
 st.set_page_config(page_title=REV, page_icon="📈", layout="wide")
@@ -409,9 +409,7 @@ if bridge and bridge.get("back", 0) > ss.back_seen:       # 휴대폰·브라우
         go("exp")
     elif ss.view == "screenx":                    # 검색 하나 → 종목검색 목록
         go("screen")
-    elif ss.view == "trialx":                     # 시험 하나 → 시험 목록
-        go("trial")
-    elif ss.view in ("search", "screen", "sim", "exp", "trial"):  # 종목 추가·종목검색·시뮬레이션·실험 → 관심종목
+    elif ss.view in ("search", "screen", "sim", "exp"):  # 종목 추가·종목검색·시뮬레이션·실험 → 관심종목
         go("list")
     else:
         ss.ask_exit = True
@@ -474,13 +472,11 @@ header[data-testid="stHeader"] { display: none; }
 [data-testid="stLayoutWrapper"]:has(> .st-key-top_exp),
 [data-testid="stLayoutWrapper"]:has(> .st-key-top_expx),
 [data-testid="stLayoutWrapper"]:has(> .st-key-top_screenx),
-[data-testid="stLayoutWrapper"]:has(> .st-key-top_trial),
-[data-testid="stLayoutWrapper"]:has(> .st-key-top_trialx),
 [data-testid="stLayoutWrapper"]:has(> .st-key-top_chart) {
   position: sticky; top: 0; z-index: 1000; background: #ffffff;
 }
 .st-key-top_list, .st-key-top_search, .st-key-top_screen, .st-key-top_sim, .st-key-top_strat, .st-key-top_chart,
-.st-key-top_exp, .st-key-top_expx, .st-key-top_screenx, .st-key-top_trial, .st-key-top_trialx {
+.st-key-top_exp, .st-key-top_expx, .st-key-top_screenx {
   background: #ffffff; padding: 6px 0 8px; border-bottom: 1px solid #eceef0;
 }
 /* 아래 탭 바: 화면 맨 아래에 고정 */
@@ -491,7 +487,7 @@ header[data-testid="stHeader"] { display: none; }
 }
 .st-key-tabbar { gap: 4px !important; max-width: 720px; margin: 0 auto; }
 .st-key-tabbar > div { flex: 1 1 0 !important; min-width: 0; }
-.st-key-tabbar button p { font-size: 10.5px !important; white-space: normal; line-height: 1.2; word-break: keep-all; }
+.st-key-tabbar button p { font-size: 11.5px !important; white-space: normal; line-height: 1.2; word-break: keep-all; }
 .st-key-tabbar button { width: 100%; border: 0 !important; background: transparent !important; padding: 0 2px !important;
   min-height: 50px; color: #8a9097 !important; font-weight: 600; box-shadow: none !important; }
 [data-testid="stMainBlockContainer"]:has(.st-key-tabbar) { padding-bottom: 88px !important; }
@@ -515,13 +511,13 @@ def wide_button(label, **kw):
         return st.button(label, use_container_width=True, **kw)
 
 
-TABS = [("list", "★ 관심종목"), ("trial", "🔬 시험"), ("screen", "🔍 종목검색"), ("sim", "📊 시뮬레이션"), ("exp", "🧪 실험")]
+TABS = [("list", "★ 관심종목"), ("screen", "🔍 종목검색"), ("sim", "📊 시뮬레이션"), ("exp", "🧪 실험")]
 
 
 def tab_bar(before_go=None):
     """화면 맨 아래 고정 탭 (관심종목 · 종목검색 · 시뮬레이션 · 실험 · 빈칸). 차트·종목 추가 화면에서는 안 보임.
     before_go(탭): 기법 화면처럼 나가기 전에 확인이 필요하면 False를 돌려 이동을 막음 (r25)"""
-    active = {"strat": "sim", "expx": "exp", "screenx": "screen", "trialx": "trial"}.get(ss.view, ss.view)
+    active = {"strat": "sim", "expx": "exp", "screenx": "screen"}.get(ss.view, ss.view)
     st.markdown(f"<style>.st-key-tab_{active} button {{ color: #e0323c !important; }}</style>",
                 unsafe_allow_html=True)
     with hrow("tabbar"):
@@ -1786,47 +1782,29 @@ if ss.view == "screenx":
     tab_bar()
     st.stop()
 
-# ================================================================ 화면: 시험 (탭, ver2) — 대화로 정한 기법을 종목·기간만 골라 돌려 본다
-if ss.view == "trial":
-    with st.container(key="top_trial"):
-        st.markdown(f"<div style='font-size:13px;font-weight:600;color:#555;margin:-2px 0 -6px'>{REV}</div>", unsafe_allow_html=True)
-        st.markdown("**🔬 시험** <span style='color:gray;font-size:13px'>종목과 기간만 골라 돌려 보기</span>", unsafe_allow_html=True)
-    ev = p1ui(mode="list", quotes={}, edit=False, key="tlist", default=None, empty="아직 시험이 없어요.",
-              items=[{"k": t["id"], "n": t["name"], "c": "", "sub": f"v{t['versions'][-1]['v']} · {t['goal']}", "rt": "", "rs": "", "rc": ""}
-                     for t in trials.TRIALS])
-    if new_event(ev) and ev["type"] == "open" and 0 <= ev.get("i", -1) < len(trials.TRIALS):
-        ss.trial_id = trials.TRIALS[ev["i"]]["id"]
-        go("trialx")
-        st.rerun()
-    tab_bar()
-    st.stop()
-
-if ss.view == "trialx":
-    T = trials.find(ss.get("trial_id"))
-    if T is None:
-        go("trial")
-        st.rerun()
-    K = lambda name: f"tr_{T['id']}_{name}"
-    pct = lambda v: "-" if v is None else f"{v * 100:+,.1f}%"
-    rate = lambda v: "-" if v is None else f"{v * 100:.0f}%"
-    with st.container(key="top_trialx"):
-        with hrow():
-            if st.button("←", key="trialx_back"):
-                go("trial")
-                st.rerun()
-            st.markdown(f"**🔬 {html.escape(T['name'])}** <span style='color:gray;font-size:12px'>{REV}</span>", unsafe_allow_html=True)
-    st.caption(T["goal"])
+# ---- 실험 종류 '🔬 기타 시험' (ver2): 대화로 정한 시험을 하나씩 추가(trials.py)하고, 종목·기간만 골라 돌려 본다
+def trial_pick(K):
+    """시험 고르기 + 조건 설명 → (시험, 버전들, 고른 버전 번호, 입력칸 이름 함수)"""
+    tid = st.selectbox("시험할 것", [t["id"] for t in trials.TRIALS], format_func=lambda i: trials.find(i)["name"], key=K("trial"))
+    T = trials.find(tid) or trials.TRIALS[-1]
+    Q = lambda name: K(f"{T['id']}_{name}")
     VS = {v["v"]: v for v in T["versions"]}
     vn = max(VS)
     if len(VS) > 1:
-        vn = st.segmented_control("버전", sorted(VS, reverse=True), default=vn, format_func=lambda n: f"v{n}", key=K("v")) or vn
+        vn = st.segmented_control("버전", sorted(VS, reverse=True), default=vn, format_func=lambda n: f"v{n}", key=Q("v")) or vn
     V = VS[vn]
-    with st.expander(f"📋 v{vn} 규칙 보기"):
-        st.markdown(f"**바뀐 점** ({V['date']}): {V['change']}\n\n**살 때**\n\n" + "\n".join(f"- {x}" for x in V["buy_text"])
+    with st.container(border=True):                    # 고른 시험의 조건 설명 (항상 보임)
+        st.markdown(f"**{T['goal']}**\n\n**v{vn}** ({V['date']}): {V['change']}\n\n**살 때**\n\n" + "\n".join(f"- {x}" for x in V["buy_text"])
                     + "\n\n**팔 때**\n\n" + "\n".join(f"- {x}" for x in V["sell_text"]))
-    target = target_picker(K)
-    per = st.segmented_control("기간", ["1년", "3년", "5년", "10년", "전체"], default="전체", key=K("per")) or "전체"
-    if st.button("▶ 돌려보기", type="primary", key=K("go"), disabled=target is None) and target:
+    return T, VS, vn, Q
+
+
+def trial_view(exp: dict, T: dict, VS: dict, vn: int, Q):
+    """실행 버튼과 결과: 계속 보유·예전 버전과 비교, 차트, 거래 내역, 대화창에 붙여 넣을 글"""
+    target, per = exp.get("target"), exp["per"]
+    pct = lambda v: "-" if v is None else f"{v * 100:+,.1f}%"
+    rate = lambda v: "-" if v is None else f"{v * 100:.0f}%"
+    if st.button("▶ 실행", type="primary", key=Q("go"), disabled=target is None) and target:
         with st.spinner("과거 데이터로 계산 중…"):
             raw_, src_, _ = load_target(target)
             if raw_.empty:
@@ -1836,7 +1814,7 @@ if ss.view == "trialx":
                 start_ = raw_.index[-1] - pd.DateOffset(years=yrs) if yrs else raw_.index[0]
                 try:
                     res = {n: bt.run(raw_, trials.spec_for(v, target["m"]), start=start_, fractional=(target["m"] == "COIN")) for n, v in VS.items()}
-                    ss[K("res")] = {"res": res, "raw": raw_, "target": dict(target), "per": per, "start": start_}
+                    ss[Q("res")] = {"res": res, "raw": raw_, "target": dict(target), "per": per, "start": start_}
                     S_ = res[max(VS)]["stats"]
                     log = [x for x in L.get("trial_log", []) if not (x["t"] == T["id"] and x["v"] == max(VS) and x["c"] == target["c"] and x["p"] == per)]
                     L["trial_log"] = ([{"t": T["id"], "v": max(VS), "c": target["c"], "n": target["n"], "p": per, "ret": S_["총수익률"], "bh": S_["단순보유"],
@@ -1844,7 +1822,7 @@ if ss.view == "trialx":
                     save_lists()
                 except Exception as e:
                     st.error(f"계산 실패: {e}")
-    q = ss.get(K("res"))
+    q = ss.get(Q("res"))
     if q and vn in q["res"]:
         if target is None or target["c"] != q["target"]["c"] or per != q["per"]:
             st.caption("⚠️ 종목이나 기간을 바꿨어요. 아래는 이전 결과예요 — 다시 돌려 주세요.")
@@ -1886,8 +1864,7 @@ if ss.view == "trialx":
             st.dataframe(pd.DataFrame([{"종목": x["n"], "기간": x["p"], "버전": f"v{x['v']}", "수익률": pct(x["ret"]), "계속 보유": pct(x["bh"]), "낙폭": pct(x["mdd"]),
                                         "거래": x["k"], "승률": rate(x["win"]), "한 번당": pct(x["avg"])} for x in log]), hide_index=True)
             st.caption("이 기기에 저장돼요 (최근 60개).")
-    tab_bar()
-    st.stop()
+
 
 if ss.view == "exp":
     E = experiments()
@@ -1961,7 +1938,7 @@ if ss.view == "expx":
             st.markdown(f"**🧪 {html.escape(exp['name'])}** <span style='color:gray;font-size:12px'>바꾸면 바로 저장돼요</span>",
                         unsafe_allow_html=True)
     exp["name"] = (st.text_input("실험 이름", value=exp["name"], key=K("name")).strip() or exp["name"])[:30]
-    MODE = {"mix": "🧩 조합 찾기", "num": "🔢 숫자 비교", "trend": "📈 장 판단"}
+    MODE = {"mix": "🧩 조합 찾기", "num": "🔢 숫자 비교", "trend": "📈 장 판단", "etc": "🔬 기타 시험"}
     mode = st.segmented_control("실험 종류", list(MODE), default="mix", format_func=lambda k: MODE[k], key=K("mode")) or "mix"
     opts = tech_options(exp.get("techs", []))
     exp["techs"] = [k for k in exp.get("techs", []) if k in opts]
@@ -1970,6 +1947,8 @@ if ss.view == "expx":
                                       key=K("techs"), max_selections=10, placeholder="기본 기법·내 기법·시뮬레이션 탭 기법")
         if exp["techs"]:
             st.caption("  ".join(f"**{ex.LETTERS[i]}** {html.escape(opts[k])}" for i, k in enumerate(exp["techs"])))
+    if mode == "etc":
+        trial_ = trial_pick(K)
     if mode == "trend":                              # 판단 방식 (r38)
         BY_ = {"ma": "골든크로스 / 정배열·역배열 (기본)"} | {k: v[0] for k, v in ex.TREND_BY.items()} | {"turn": "🔎 전환 신호 찾기", "big": "🏔 큰 장 찾기"}
         with st.expander("다른 판단 방식 더 보기"):
@@ -1981,10 +1960,13 @@ if ss.view == "expx":
     PERS = ["3년", "5년", "10년", "전체"]
     exp["per"] = st.segmented_control("기간", PERS, default=exp.get("per") if exp.get("per") in PERS else "전체",
                                       key=K("per")) or exp.get("per", "전체")
-    if mode in ("num", "trend"):
+    if mode in ("num", "trend", "etc"):
         if json.dumps(exp, sort_keys=True, ensure_ascii=False) != before:
             save_lists()
-        (number_view if mode == "num" else trend_view)(exp, K)
+        if mode == "etc":
+            trial_view(exp, *trial_)
+        else:
+            (number_view if mode == "num" else trend_view)(exp, K)
         tab_bar()
         st.stop()
     exp["size"] = int(st.segmented_control(
